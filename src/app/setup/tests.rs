@@ -1,0 +1,211 @@
+//! The setup screen and the switch to and from the atlas, driven headless through `Root`. Each
+//! test keeps its settings file in its own temp folder.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui::{DroppedFile, accesskit::Role, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::{Root, Screen};
+use crate::app::{Start, StartOptions};
+use crate::vault::Vault;
+
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vault");
+
+fn temp_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("brain-atlas-setup-{test}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn root(start: Start, settings_file: &Path) -> Harness<'static, Root> {
+    let settings_file = settings_file.to_path_buf();
+    Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        .with_max_steps(400)
+        .build_eframe(move |cc| {
+            Root::new(
+                &cc.egui_ctx,
+                start,
+                StartOptions::default(),
+                Arc::default(),
+                Some(settings_file),
+            )
+        })
+}
+
+fn on_setup(harness: &Harness<'_, Root>) -> bool {
+    matches!(harness.state().screen, Screen::Setup(_))
+}
+
+fn atlas_root(harness: &Harness<'_, Root>) -> Option<PathBuf> {
+    match &harness.state().screen {
+        Screen::Atlas(atlas) => Some(atlas.vault.root.clone()),
+        Screen::Setup(_) => None,
+    }
+}
+
+fn path_field(harness: &Harness<'_, Root>) -> String {
+    harness
+        .get_by_role(Role::TextInput)
+        .value()
+        .unwrap_or_default()
+}
+
+fn shows(harness: &Harness<'_, Root>, text: &str) -> bool {
+    harness
+        .query_all_by_value(text)
+        .any(|node| node.accesskit_node().role() == Role::Label)
+}
+
+fn open_typed(harness: &mut Harness<'_, Root>, path: &Path) {
+    harness.get_by_role(Role::TextInput).focus();
+    harness.run();
+    harness
+        .get_by_role(Role::TextInput)
+        .type_text(&path.display().to_string());
+    harness.run();
+    harness.get_by_label("Open").click();
+    harness.run();
+}
+
+#[test]
+fn typed_folder_opens_the_atlas_and_is_remembered() {
+    let dir = temp_dir("typed");
+    let settings_file = dir.join("settings").join("vault.txt");
+    let mut harness = root(Start::Setup { error: None }, &settings_file);
+    assert!(on_setup(&harness));
+
+    let vault = PathBuf::from(FIXTURE);
+    open_typed(&mut harness, &vault);
+
+    assert_eq!(atlas_root(&harness), Some(PathBuf::from(FIXTURE)));
+    let saved = fs::read_to_string(&settings_file).expect("settings written");
+    assert_eq!(saved.lines().count(), 1);
+    assert!(saved.ends_with('\n'));
+    assert_eq!(Path::new(saved.trim_end()), Path::new(FIXTURE));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_in_the_path_field_opens_the_folder() {
+    let dir = temp_dir("enter");
+    let mut harness = root(Start::Setup { error: None }, &dir.join("vault.txt"));
+
+    harness.get_by_role(Role::TextInput).focus();
+    harness.run();
+    harness.get_by_role(Role::TextInput).type_text(FIXTURE);
+    harness.run();
+    harness.key_press(eframe::egui::Key::Enter);
+    harness.run();
+
+    assert_eq!(atlas_root(&harness), Some(PathBuf::from(FIXTURE)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_folder_shows_an_error_and_stays() {
+    let dir = temp_dir("missing");
+    let settings_file = dir.join("vault.txt");
+    let mut harness = root(Start::Setup { error: None }, &settings_file);
+
+    let missing = dir.join("no-such-notes");
+    open_typed(&mut harness, &missing);
+
+    assert!(on_setup(&harness));
+    assert!(shows(
+        &harness,
+        &format!("{} does not exist", missing.display())
+    ));
+    assert!(!settings_file.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn folder_without_markdown_shows_an_error() {
+    let dir = temp_dir("no-markdown");
+    let notes = dir.join("notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("todo.txt"), "not markdown\n").unwrap();
+    let mut harness = root(Start::Setup { error: None }, &dir.join("vault.txt"));
+
+    open_typed(&mut harness, &notes);
+
+    assert!(on_setup(&harness));
+    assert!(shows(
+        &harness,
+        &format!("{} holds no .md file", notes.display())
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[derive(Debug)]
+struct DroppedFolder(PathBuf);
+
+impl DroppedFile for DroppedFolder {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("a folder has no bytes".into())
+    }
+}
+
+#[test]
+fn dropped_folder_opens_the_atlas() {
+    let dir = temp_dir("dropped");
+    let settings_file = dir.join("vault.txt");
+    let mut harness = root(Start::Setup { error: None }, &settings_file);
+
+    harness
+        .input_mut()
+        .dropped_files
+        .push(Arc::new(DroppedFolder(PathBuf::from(FIXTURE))));
+    harness.run();
+
+    assert_eq!(atlas_root(&harness), Some(PathBuf::from(FIXTURE)));
+    assert!(settings_file.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saved_folder_that_is_gone_opens_setup_saying_why() {
+    let dir = temp_dir("saved-gone");
+    let gone = dir.join("moved-away");
+    let harness = root(Start::Saved(gone.clone()), &dir.join("vault.txt"));
+
+    assert!(on_setup(&harness));
+    assert_eq!(path_field(&harness), gone.display().to_string());
+    assert!(shows(
+        &harness,
+        &format!("{} does not exist", gone.display())
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clicking_the_status_bar_path_returns_to_setup_with_the_path_filled_in() {
+    let dir = temp_dir("change");
+    let vault = Vault::load(Path::new(FIXTURE)).expect("vault loads");
+    let mut harness = root(Start::Atlas(vault), &dir.join("vault.txt"));
+    assert!(atlas_root(&harness).is_some());
+
+    harness
+        .query_all_by_role(Role::Label)
+        .find(|node| {
+            node.value()
+                .is_some_and(|value| value.ends_with("tests/fixtures/vault"))
+        })
+        .expect("status bar shows the vault path")
+        .click();
+    harness.run();
+
+    assert!(on_setup(&harness));
+    assert_eq!(path_field(&harness), FIXTURE);
+    let _ = fs::remove_dir_all(&dir);
+}

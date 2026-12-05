@@ -1,0 +1,186 @@
+# Brain Atlas
+
+Brain Atlas is a desktop app I wrote to look at my own notes. It reads a folder of markdown files and draws every `[[wikilink]]` as an edge in a graph. It also searches the whole folder while I type. It is a single native program written in Rust with egui, and nothing runs in a browser.
+
+![The example vault as a graph, with recently updated pages in the side panel](assets/overview.png)
+
+## What it does
+
+Each page is a dot, coloured by the folder it lives in. Pages of the same kind pull toward each other, so the folders show up as clusters. A link to a page that does not exist stays on the graph as a hollow red node. That is how I find the notes I meant to write and never did.
+
+The search box lists the pages that contain every word I type. Each result shows the line of the page that matched, with the words marked, so I often get the answer without opening anything. Opening a page renders it in the side panel with its links out and its backlinks underneath. With nothing open, the panel lists pages by their `updated` date.
+
+When a file changes, the app reads the folder again within about two seconds. Nodes stay where they were.
+
+## Try it
+
+The repository has an example vault in `examples/vault/`, with 50 pages of notes about a small home lab. All of it is made up.
+
+```sh
+cargo run --release -- examples/vault
+```
+
+Type `nightly` into the search box, or click the `atlas` node. One link in the example is broken on purpose, so there is a red Missing node to look at.
+
+## First run
+
+Started without a folder, it opens a setup screen. Drop your notes folder on the window, or paste its path and press Enter. That is the whole setup.
+
+![The setup screen](assets/setup.png)
+
+The choice is saved in a one-line text file:
+
+- Windows: `%APPDATA%\brain-atlas\vault.txt`
+- Linux: `$XDG_CONFIG_HOME/brain-atlas/vault.txt`, or `~/.config/brain-atlas/vault.txt` when that variable is unset
+
+To switch to another folder later, click the folder path at the right end of the status bar. If the saved folder has moved, the setup screen comes back and says why.
+
+For scripts and shortcuts there is a `VAULT_DIR` argument and a `BRAIN_ATLAS_VAULT` environment variable. The argument wins over the variable, and both win over the saved file. Neither one changes the saved file.
+
+Any folder of markdown with `[[wikilinks]]` works. The colours come from the folder names in the next section, and pages in any other folder are shown as Other.
+
+## What a vault looks like
+
+A vault is a folder of `.md` files, nested as deep as you like. Folders whose names start with a dot, such as `.git` or `.obsidian`, are skipped.
+
+The first folder in a page's path decides its kind:
+
+| Folder | Kind |
+|---|---|
+| `projects/` | Projects |
+| `system/` | System |
+| `decisions/` | Decisions |
+| `prefs/` | Prefs |
+| `principles/` | Principles |
+| none, a file at the top level | Meta |
+| any other folder | Other |
+
+A link that points at no file becomes a Missing node. These are the folders of my own notes. I have not made them configurable.
+
+Frontmatter is optional. It is the block between a first line of `---` and the next `---` line. The app reads flat `key: value` lines and ignores every other key, `type` included:
+
+| Key | What it does |
+|---|---|
+| `tags` | shown as chips on the page, and searched. `[a, b]` or one bare word |
+| `aliases` | other names that a link may use, in the same list form |
+| `updated` | a `YYYY-MM-DD` date, which orders the recent list |
+| `review` | a number of days, shown as "review every N d" |
+| `verify` | a command that checks the page is still true, shown with a copy button |
+
+Wikilinks come in these forms, and can be combined:
+
+- `[[name]]` links to the page whose file is `name.md`, in any folder, as long as only one page has that name.
+- `[[folder/name]]` links by path from the vault root.
+- `[[name|label]]` reads as `label` in the rendered page.
+- `[[name#heading]]` links to the page. The heading part is dropped.
+
+A target is looked up as a path first, then as a unique file name, then as a unique alias, and then all three again without regard to case. A `.md` suffix in the target is fine. Anything inside a code block or inline code is not a link.
+
+A page's title is its first `# ` heading. Without one, the title is the file name. The summary that shows in lists and in the hover card is the first paragraph that is not a heading or code, as plain text, with a leading `Answers:` removed. Most of my pages have no heading and start with one sentence that says what the page answers, which makes a good summary.
+
+Links from the top-level `index.md` are hidden until you switch on `Index links`. An index links to everything, and those links pull the whole graph into one knot.
+
+## Build and run
+
+You need Rust 1.95 or newer.
+
+### Windows
+
+```powershell
+cargo build --release
+.\target\release\brain-atlas.exe             # the saved folder, or the setup screen
+.\target\release\brain-atlas.exe D:\notes    # this folder
+```
+
+The release build is a GUI program, so a double-click opens no console window. When it runs from a terminal, `--check`, `--help` and errors still print there.
+
+The window opens against the right edge of the primary monitor, top-aligned, at 1600x1000 or smaller if that does not fit above the taskbar. I keep my editor on the left half of the screen, and this puts the atlas next to it.
+
+### Linux
+
+On Arch:
+
+```sh
+sudo pacman -S --needed rust base-devel
+cargo build --release
+./target/release/brain-atlas
+```
+
+The build includes both X11 and Wayland support. Arrows and other symbols in page text need `ttf-dejavu` or `noto-fonts`, and the app uses the first of the two it finds. On Linux the window manager decides where the window opens.
+
+### Tests
+
+`cargo test` runs everything. Most tests read a small fixture vault in `tests/fixtures/vault/`, and the UI tests run headless.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| `Ctrl K` or `/` | focus the search box. `/` and `F` work unless a text field has focus |
+| `Up`, `Down`, `Enter` | move through the results and open one |
+| `Esc` | clear the search. Pressed again, clear the selection |
+| `F` | fit the whole graph in view |
+| `Alt Left`, `Alt Right`, mouse back and forward buttons | go back and forward through the pages you opened |
+| drag the background | pan |
+| mouse wheel | zoom at the cursor |
+| drag a node | move it. It stays where you drop it |
+| click a node, or empty space | select it, or clear the selection |
+
+The kind chips in the top bar hide or show a kind, in the graph and in the search results.
+
+## Command line
+
+```
+brain-atlas [VAULT_DIR] [--select <page>] [--query <text>] [--check] [--screenshot <png>]
+```
+
+| Argument | Does |
+|---|---|
+| `VAULT_DIR` | the folder to open. Without it: `BRAIN_ATLAS_VAULT`, then the saved folder, then the setup screen |
+| `--select <page>` | open with that page selected and the camera on it. A path such as `system/atlas`, a file name or an alias |
+| `--query <text>` | open with that search active |
+| `--check` | open no window. Print `pages=<n> links=<n> index_links=<n> unresolved=<n> orphans=<n>`, then one `unresolved: <from> -> <target>` line per broken link |
+| `--screenshot <png>` | open the window, wait for the layout to settle, save the frame as a PNG and exit |
+| `-h`, `--help` | print the usage |
+
+For the example vault, `--check` prints this:
+
+```
+pages=50 links=152 index_links=49 unresolved=1 orphans=3
+unresolved: now -> doorbell
+```
+
+`pages` leaves out Missing nodes. `links` leaves out the links from `index.md`, which `index_links` counts. `orphans` counts pages with no link in or out other than an index link. `--check` exits with 1 when the folder cannot be read, and with 2 and the usage text when no folder was given in any of the three ways.
+
+## Search and the page panel
+
+A search for `nightly` in the example vault. The graph dims everything that did not match, and each row shows the matching line.
+
+![Search results for nightly, each with its matching line](assets/search.png)
+
+A page opened from the graph. The panel shows the rendered page, then the pages it links to, then the pages that link to it.
+
+![The nimbus page with its links out and backlinks](assets/page.png)
+
+With a search active, an open page lists its own matching lines above the body.
+
+![The atlas page with four lines matching snapshot](assets/matches.png)
+
+## Status and limits
+
+I built this on Windows 11 and use it there. On Linux it type-checks for `x86_64-unknown-linux-gnu`, but I have not run it on Linux yet.
+
+Measured on one desktop with a 112-page vault, the release exe is about 6 MB. Start to first frame takes about a quarter of a second, with a median of 253 ms over 5 runs. A search takes 0.17 to 0.44 ms per keystroke.
+
+Some limits I know about:
+
+- It only reads. There is no editing, and it never writes into the vault.
+- The kinds are tied to the folder names above.
+- The frontmatter reader understands flat `key: value` lines and nothing nested.
+- There is no folder dialog on the setup screen. You drop the folder or paste its path.
+- Window placement only happens on Windows.
+- Dates show exactly as written, with no "3 days ago", because the app does not know your time zone.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,1630 @@
+//! Input and live-reload tests. Each one drives the real `AtlasApp` through egui_kittest's
+//! headless harness: no window, no GPU, no desktop input. Expected values are read off the
+//! fixture vault in `tests/fixtures/vault/` by hand.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Color32, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, OutputCommand,
+    PointerButton, Pos2, Shape, TouchPhase, Vec2, ViewportId, accesskit::Role, accesskit::Toggled,
+    epaint, vec2,
+};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::{AtlasApp, StartOptions};
+use crate::vault::Vault;
+
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vault");
+
+fn atlas(vault_dir: &Path, select: Option<&str>) -> Harness<'static, AtlasApp> {
+    let vault = Vault::load(vault_dir).expect("vault loads");
+    let options = StartOptions {
+        select: select.map(str::to_string),
+        query: None,
+        screenshot: None,
+    };
+    Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        // A reheated layout cools over about a hundred frames.
+        .with_max_steps(400)
+        .build_eframe(move |cc| AtlasApp::new(&cc.egui_ctx, vault, options, Arc::default()))
+}
+
+/// A fresh copy of the fixture vault that a test may change.
+fn vault_copy(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("brain-atlas-test-{name}-{}", std::process::id()));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("clear old copy");
+    }
+    copy_dir(Path::new(FIXTURE), &dir);
+    dir
+}
+
+/// Best effort: the app's watcher thread outlives the harness and may be scanning the copy.
+fn remove_copy(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("create dir");
+    for entry in fs::read_dir(from).expect("read dir") {
+        let entry = entry.expect("dir entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy file");
+        }
+    }
+}
+
+/// One frame that sees all of `events`, the way a real frame sees every event since the last.
+fn frame(harness: &mut Harness<'_, AtlasApp>, events: Vec<Event>) {
+    harness.input_mut().events.extend(events);
+    harness.step();
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn key(key: Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// Move, press, release at `pos`, one frame each. Returns every platform command those
+/// frames produced.
+fn click_at(harness: &mut Harness<'_, AtlasApp>, pos: Pos2) -> Vec<OutputCommand> {
+    let mut commands = Vec::new();
+    for event in [
+        Event::PointerMoved(pos),
+        button(pos, true),
+        button(pos, false),
+    ] {
+        frame(harness, vec![event]);
+        commands.extend(harness.output().platform_output.commands.iter().cloned());
+    }
+    harness.run();
+    commands
+}
+
+/// Press at `from`, move to `to` in `steps` frames, release.
+fn drag(harness: &mut Harness<'_, AtlasApp>, from: Pos2, to: Pos2, steps: usize) {
+    frame(harness, vec![Event::PointerMoved(from)]);
+    frame(harness, vec![button(from, true)]);
+    for i in 1..=steps {
+        let at = from + (to - from) * (i as f32 / steps as f32);
+        frame(harness, vec![Event::PointerMoved(at)]);
+    }
+    frame(harness, vec![button(to, false)]);
+}
+
+fn press(harness: &mut Harness<'_, AtlasApp>, key_pressed: Key) {
+    harness.key_press(key_pressed);
+    harness.run();
+}
+
+fn type_text(harness: &mut Harness<'_, AtlasApp>, text: &str) {
+    harness.event(Event::Text(text.to_string()));
+    harness.run();
+}
+
+/// Whether a plain text label with exactly `text` is on screen.
+fn shows(harness: &Harness<'_, AtlasApp>, text: &str) -> bool {
+    label_rect(harness, text).is_some()
+}
+
+fn label_rect(harness: &Harness<'_, AtlasApp>, text: &str) -> Option<egui::Rect> {
+    harness
+        .query_all_by_value(text)
+        .find(|node| node.accesskit_node().role() == Role::Label)
+        .map(|node| node.rect())
+}
+
+fn search_box_value(harness: &Harness<'_, AtlasApp>) -> String {
+    harness
+        .get_by_role(Role::TextInput)
+        .value()
+        .unwrap_or_default()
+}
+
+fn search_box_focused(harness: &Harness<'_, AtlasApp>) -> bool {
+    harness.get_by_role(Role::TextInput).is_focused()
+}
+
+/// Titles of the search result rows, top to bottom.
+fn result_titles(harness: &Harness<'_, AtlasApp>) -> Vec<String> {
+    harness
+        .query_all_by_role(Role::ListBoxOption)
+        .map(|node| node.accesskit_node().label().unwrap_or_default())
+        .collect()
+}
+
+fn highlighted_result(harness: &Harness<'_, AtlasApp>) -> Option<String> {
+    harness
+        .query_all_by_role(Role::ListBoxOption)
+        .find(|node| node.accesskit_node().toggled() == Some(Toggled::True))
+        .and_then(|node| node.accesskit_node().label())
+}
+
+fn toggled(harness: &Harness<'_, AtlasApp>, role: Role) -> Vec<(String, bool)> {
+    harness
+        .query_all_by_role(role)
+        .map(|node| {
+            let node = node.accesskit_node();
+            (
+                node.label().unwrap_or_default(),
+                node.toggled() == Some(Toggled::True),
+            )
+        })
+        .collect()
+}
+
+/// Where the page's node is drawn now.
+fn node_on_screen(app: &AtlasApp, rel_path: &str) -> Pos2 {
+    let id = app.vault.page_by_path(rel_path).expect("page exists").id;
+    let slot = app.graph.slot[id.index()].expect("page is in the graph");
+    app.camera.to_screen(app.canvas, app.graph.pos(slot))
+}
+
+fn world_position(app: &AtlasApp, rel_path: &str) -> [f32; 2] {
+    let id = app.vault.page_by_path(rel_path).expect("page exists").id;
+    let slot = app.graph.slot[id.index()].expect("page is in the graph");
+    app.graph.layout.position(slot)
+}
+
+fn graph_paths(app: &AtlasApp) -> Vec<String> {
+    let mut paths: Vec<String> = app
+        .graph
+        .nodes
+        .iter()
+        .map(|&id| app.vault.page(id).rel_path.clone())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// A canvas point at least 60 px from every node.
+fn empty_canvas_point(app: &AtlasApp) -> Pos2 {
+    let candidates = [
+        app.canvas.left_top() + vec2(40.0, 40.0),
+        app.canvas.right_top() + vec2(-40.0, 40.0),
+        app.canvas.right_bottom() + vec2(-40.0, -40.0),
+    ];
+    *candidates
+        .iter()
+        .find(|&&point| {
+            app.graph
+                .nodes
+                .iter()
+                .all(|&id| node_on_screen(app, &app.vault.page(id).rel_path).distance(point) > 60.0)
+        })
+        .expect("a corner of the canvas is empty")
+}
+
+/// Line segments painted on the graph canvas with the 1 px stroke of an unhighlighted edge.
+fn painted_edges(harness: &Harness<'_, AtlasApp>) -> usize {
+    let canvas = harness.state().canvas;
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|clipped| clipped.clip_rect == canvas)
+        .filter(|clipped| matches!(&clipped.shape, Shape::LineSegment { stroke, .. } if stroke.width == 1.0))
+        .count()
+}
+
+fn repaint_delay(harness: &Harness<'_, AtlasApp>) -> Duration {
+    harness.output().viewport_output[&ViewportId::ROOT].repaint_delay
+}
+
+/// Every piece of text painted on the graph canvas this frame.
+fn canvas_texts(harness: &Harness<'_, AtlasApp>) -> Vec<String> {
+    let canvas = harness.state().canvas;
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|clipped| clipped.clip_rect == canvas)
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) => Some(text.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The painted text shape whose text is exactly `text` and whose origin lies in `within`.
+fn text_shape(
+    harness: &Harness<'_, AtlasApp>,
+    text: &str,
+    within: egui::Rect,
+) -> Option<epaint::ClippedShape> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find(|clipped| {
+            matches!(&clipped.shape, Shape::Text(shape)
+                if shape.galley.text() == text && within.contains(shape.pos))
+        })
+        .cloned()
+}
+
+/// The colour the renderer gives the glyphs of a text shape: tessellate it the way the frame
+/// would be and read back the vertex colours.
+fn glyph_color(harness: &Harness<'_, AtlasApp>, shape: epaint::ClippedShape) -> Color32 {
+    let primitives = harness.ctx.tessellate(vec![shape], 1.0);
+    let mut colors: Vec<Color32> = primitives
+        .iter()
+        .flat_map(|primitive| match &primitive.primitive {
+            epaint::Primitive::Mesh(mesh) => mesh.vertices.clone(),
+            _ => Vec::new(),
+        })
+        .map(|vertex| vertex.color)
+        .collect();
+    colors.dedup();
+    assert_eq!(colors.len(), 1, "glyph colours {colors:?}");
+    colors[0]
+}
+
+fn painted_color(harness: &Harness<'_, AtlasApp>, text: &str, within: egui::Rect) -> Color32 {
+    let shape = text_shape(harness, text, within)
+        .unwrap_or_else(|| panic!("no text {text:?} painted in {within:?}"));
+    glyph_color(harness, shape)
+}
+
+/// Text of every plain label on screen.
+fn label_values(harness: &Harness<'_, AtlasApp>) -> Vec<String> {
+    harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| node.value())
+        .collect()
+}
+
+#[test]
+fn detail_panel_opens_about_600_px_wide() {
+    let harness = atlas(Path::new(FIXTURE), None);
+    // The window is 1600 px wide and the canvas takes what the panel leaves.
+    let panel = 1600.0 - harness.state().canvas.right();
+    assert!((595.0..=605.0).contains(&panel), "panel is {panel} px wide");
+}
+
+#[test]
+fn canvas_paints_no_kind_legend() {
+    let harness = atlas(Path::new(FIXTURE), None);
+    let texts = canvas_texts(&harness);
+    assert!(texts.iter().any(|text| text == "alpha"), "{texts:?}");
+    for kind in [
+        "Projects",
+        "System",
+        "Decisions",
+        "Prefs",
+        "Meta",
+        "Other",
+        "Missing",
+    ] {
+        assert!(
+            !texts.iter().any(|text| text == kind),
+            "legend entry {kind} painted: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn panel_with_nothing_selected_has_no_overview() {
+    let harness = atlas(Path::new(FIXTURE), None);
+    for gone in ["Brain overview", "Orphans", "KINDS", "KEYS"] {
+        assert!(!shows(&harness, gone), "{gone} still shown");
+    }
+}
+
+#[test]
+fn status_bar_shows_no_load_clock() {
+    let harness = atlas(Path::new(FIXTURE), None);
+    let labels = label_values(&harness);
+    assert!(labels.iter().any(|label| label == "7 pages"), "{labels:?}");
+    assert!(
+        !labels.iter().any(|label| label.starts_with("loaded")),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn ctrl_k_focuses_search() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert!(!search_box_focused(&harness));
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+
+    assert!(search_box_focused(&harness));
+    assert_eq!(search_box_value(&harness), "");
+}
+
+#[test]
+fn slash_focuses_search_without_typing_a_slash() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+
+    // A real key press delivers the key and its text in the same frame.
+    frame(
+        &mut harness,
+        vec![key(Key::Slash, true), Event::Text("/".into())],
+    );
+    frame(&mut harness, vec![key(Key::Slash, false)]);
+    harness.run();
+
+    assert!(search_box_focused(&harness));
+    assert_eq!(search_box_value(&harness), "");
+
+    // Once the box has focus, `/` is ordinary text.
+    frame(
+        &mut harness,
+        vec![key(Key::Slash, true), Event::Text("/".into())],
+    );
+    harness.run();
+    assert_eq!(search_box_value(&harness), "/");
+}
+
+#[test]
+fn query_lists_ranked_hits_and_down_enter_opens_one() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    type_text(&mut harness, "gamma");
+
+    // gamma: title prefix. alpha: three body mentions. old: one body mention.
+    assert_eq!(
+        result_titles(&harness),
+        ["Gamma network", "Alpha project", "Old network notes"]
+    );
+    assert_eq!(
+        highlighted_result(&harness).as_deref(),
+        Some("Gamma network")
+    );
+
+    press(&mut harness, Key::ArrowDown);
+    assert_eq!(
+        highlighted_result(&harness).as_deref(),
+        Some("Alpha project")
+    );
+
+    press(&mut harness, Key::Enter);
+    assert!(shows(&harness, "Alpha project"));
+    assert!(shows(&harness, "projects/alpha"));
+    assert!(result_titles(&harness).is_empty(), "results close on Enter");
+}
+
+#[test]
+fn escape_clears_query_then_selection() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    type_text(&mut harness, "gamma");
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Enter);
+    assert!(shows(&harness, "projects/alpha"));
+    assert_eq!(search_box_value(&harness), "gamma");
+
+    press(&mut harness, Key::Escape);
+    assert_eq!(search_box_value(&harness), "");
+    assert!(
+        shows(&harness, "projects/alpha"),
+        "first Esc keeps the selection"
+    );
+
+    press(&mut harness, Key::Escape);
+    assert!(!shows(&harness, "projects/alpha"));
+    assert!(!shows(&harness, "Alpha project"));
+}
+
+#[test]
+fn kind_chip_hides_and_restores_a_kind_in_graph_and_search() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert_eq!(
+        toggled(&harness, Role::CheckBox),
+        [
+            ("Projects".to_string(), true),
+            ("System".to_string(), true),
+            ("Decisions".to_string(), true),
+            ("Prefs".to_string(), true),
+            ("Meta".to_string(), true),
+            ("Other".to_string(), true),
+            ("Missing".to_string(), true),
+        ]
+    );
+    let all = [
+        "archive/old",
+        "decisions/delta",
+        "index",
+        "nowhere",
+        "prefs/beta",
+        "projects/alpha",
+        "system/epsilon",
+        "system/gamma",
+    ];
+    assert_eq!(graph_paths(harness.state()), all);
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "System")
+        .click();
+    harness.run();
+    assert_eq!(
+        graph_paths(harness.state()),
+        [
+            "archive/old",
+            "decisions/delta",
+            "index",
+            "nowhere",
+            "prefs/beta",
+            "projects/alpha",
+        ]
+    );
+    assert!(shows(&harness, "showing 6 of 8"));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    type_text(&mut harness, "gamma");
+    assert_eq!(
+        result_titles(&harness),
+        ["Alpha project", "Old network notes"]
+    );
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "System")
+        .click();
+    harness.run();
+    assert_eq!(graph_paths(harness.state()), all);
+    assert!(!shows(&harness, "showing 6 of 8"));
+    assert_eq!(
+        result_titles(&harness),
+        ["Gamma network", "Alpha project", "Old network notes"]
+    );
+}
+
+#[test]
+fn clicking_a_node_selects_and_empty_canvas_deselects() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert!(!shows(&harness, "projects/alpha"));
+
+    let alpha = node_on_screen(harness.state(), "projects/alpha");
+    click_at(&mut harness, alpha);
+    assert!(shows(&harness, "Alpha project"));
+    assert!(shows(&harness, "projects/alpha"));
+
+    let empty = empty_canvas_point(harness.state());
+    click_at(&mut harness, empty);
+    assert!(!shows(&harness, "projects/alpha"));
+    assert!(!shows(&harness, "Alpha project"));
+}
+
+#[test]
+fn wikilink_in_page_body_navigates_inside_the_app() {
+    for link in ["system/gamma", "the gamma box"] {
+        let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+        let target = harness
+            .get_by_role_and_label(Role::Link, link)
+            .rect()
+            .center();
+
+        let commands = click_at(&mut harness, target);
+
+        assert!(shows(&harness, "Gamma network"), "after clicking {link}");
+        assert!(!shows(&harness, "projects/alpha"));
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, OutputCommand::OpenUrl(_))),
+            "clicking {link} asked to open a URL: {commands:?}"
+        );
+    }
+}
+
+#[test]
+fn links_out_and_backlinks_entries_navigate() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    // Out: gamma, beta, delta, nowhere. In: index (an index link), beta.
+    let links_out = label_rect(&harness, "LINKS OUT  4")
+        .expect("heading")
+        .center()
+        .y;
+    let backlinks = label_rect(&harness, "BACKLINKS  2")
+        .expect("heading")
+        .center()
+        .y;
+    let delta_row = harness.get_by_role_and_label(Role::Link, "delta").rect();
+    let index_row = harness.get_by_role_and_label(Role::Link, "index").rect();
+    assert!(links_out < delta_row.center().y && delta_row.center().y < backlinks);
+    assert!(backlinks < index_row.center().y);
+
+    click_at(&mut harness, delta_row.center());
+    assert!(shows(&harness, "Delta decision: adopt Tailscale"));
+    assert!(shows(&harness, "decisions/delta"));
+
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    let index_row = harness.get_by_role_and_label(Role::Link, "index").rect();
+    click_at(&mut harness, index_row.center());
+    assert!(shows(&harness, "Fixture index"));
+    assert!(!shows(&harness, "projects/alpha"));
+}
+
+/// Painted text shapes whose origin lies in `within`, with the galley of each.
+fn texts_in(harness: &Harness<'_, AtlasApp>, within: egui::Rect) -> Vec<Arc<egui::Galley>> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if within.contains(text.pos) => Some(text.galley.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn link_rows_show_the_summary_instead_of_the_title_again() {
+    let harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    // beta has no heading, so its title is its slug; it is both a link out and a backlink.
+    // The body's own [[beta]] link sits above the lists.
+    let lists_top = label_rect(&harness, "LINKS OUT  4").expect("heading").top();
+    let rows: Vec<egui::Rect> = harness
+        .query_all_by_role_and_label(Role::Link, "beta")
+        .map(|node| node.rect())
+        .filter(|rect| rect.top() > lists_top)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let texts: Vec<String> = texts_in(&harness, row)
+            .iter()
+            .map(|galley| galley.text().to_string())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("Beta is a preference page without frontmatter.")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("beta   beta")),
+            "{texts:?}"
+        );
+    }
+}
+
+#[test]
+fn hover_card_shows_the_summary_in_at_most_two_lines() {
+    let dir = vault_copy("long-summary");
+    let long = "Beta answers a long question. ".repeat(12);
+    fs::write(
+        dir.join("prefs/beta.md"),
+        format!("{long}\n\nSee [[first-letter]].\n"),
+    )
+    .expect("write beta");
+    let mut harness = atlas(&dir, None);
+    let beta = node_on_screen(harness.state(), "prefs/beta");
+    frame(&mut harness, vec![Event::PointerMoved(beta)]);
+    harness.run();
+
+    let canvas = harness.state().canvas;
+    let summary = texts_in(&harness, canvas)
+        .into_iter()
+        .find(|galley| galley.text().starts_with("Beta answers a long question."))
+        .expect("the hover card shows beta's summary");
+    assert_eq!(summary.rows.len(), 2);
+    assert!(summary.elided);
+    drop(harness);
+    remove_copy(&dir);
+}
+
+/// The parts of a painted text that carry a highlight background.
+fn marked(galley: &egui::Galley) -> Vec<String> {
+    galley
+        .job
+        .sections
+        .iter()
+        .filter(|section| section.format.background != Color32::TRANSPARENT)
+        .map(|section| {
+            galley.job.text[section.byte_range.start.0..section.byte_range.end.0].to_string()
+        })
+        .collect()
+}
+
+/// The characters a galley shows after wrapping and cutting.
+fn shown(galley: &egui::Galley) -> String {
+    galley
+        .rows
+        .iter()
+        .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+        .collect()
+}
+
+/// The painted text in the result row titled `title` that starts with `start`.
+fn row_text(harness: &Harness<'_, AtlasApp>, title: &str, start: &str) -> Arc<egui::Galley> {
+    let row = harness
+        .get_by_role_and_label(Role::ListBoxOption, title)
+        .rect();
+    texts_in(harness, row)
+        .into_iter()
+        .find(|galley| galley.text().starts_with(start))
+        .unwrap_or_else(|| panic!("no text starting {start:?} in the {title} row"))
+}
+
+fn search_for(harness: &mut Harness<'_, AtlasApp>, query: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    type_text(harness, query);
+}
+
+#[test]
+fn result_rows_show_the_whole_fact_line_with_matched_words_marked() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    search_for(&mut harness, "tailscale");
+
+    let gamma = row_text(&harness, "Gamma network", "Reached");
+    assert_eq!(gamma.text(), "Reached over tailscale at 100.64.0.7.");
+    assert_eq!(marked(&gamma), ["tailscale"]);
+    let delta = row_text(
+        &harness,
+        "Delta decision: adopt Tailscale",
+        "Delta decision",
+    );
+    assert_eq!(marked(&delta), ["Tailscale"]);
+}
+
+#[test]
+fn results_popup_shows_six_whole_rows_before_it_scrolls() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    // Every fixture page has an "e" somewhere.
+    search_for(&mut harness, "e");
+    let rows: Vec<egui::Rect> = harness
+        .query_all_by_role(Role::ListBoxOption)
+        .map(|node| node.rect())
+        .collect();
+    assert_eq!(rows.len(), 8);
+    let popup = harness
+        .ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique("search-results")))
+        .expect("the results popup is open");
+    assert!(
+        rows[5].bottom() <= popup.bottom(),
+        "{:?} {popup:?}",
+        rows[5]
+    );
+    assert!(
+        rows[6].top() >= popup.bottom() - 8.0,
+        "{:?} {popup:?}",
+        rows[6]
+    );
+}
+
+#[test]
+fn a_long_fact_line_wraps_to_two_rows_with_its_match_in_view() {
+    let dir = vault_copy("long-fact");
+    let filler = "and then some more words about the disks ".repeat(8);
+    fs::write(
+        dir.join("system/epsilon.md"),
+        format!("# Epsilon\n\nFirst line.\n\n- {filler}offsite copy lives here.\n"),
+    )
+    .expect("write epsilon");
+    let mut harness = atlas(&dir, None);
+    search_for(&mut harness, "offsite");
+
+    let fact = row_text(&harness, "Epsilon", "\u{2026} ");
+    assert!(fact.rows.len() <= 2, "{} rows", fact.rows.len());
+    assert!(shown(&fact).contains("offsite"), "{:?}", shown(&fact));
+    assert_eq!(marked(&fact), ["offsite"]);
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn open_page_lists_its_matching_lines_above_the_body() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    assert!(
+        !label_values(&harness)
+            .iter()
+            .any(|label| label.starts_with("MATCHES"))
+    );
+    search_for(&mut harness, "alpha");
+
+    let heading = label_rect(&harness, "MATCHES  2").expect("a Matches heading");
+    let line = label_rect(&harness, "Self reference alpha is dropped.").expect("a matching line");
+    let body_link = harness
+        .get_by_role_and_label(Role::Link, "system/gamma")
+        .rect();
+    assert!(heading.bottom() <= line.top(), "{heading:?} {line:?}");
+    assert!(line.bottom() < body_link.top(), "{line:?} {body_link:?}");
+}
+
+/// Search for `query` and open the top hit, clearing any earlier query first.
+fn open_hit(harness: &mut Harness<'_, AtlasApp>, query: &str) {
+    if !search_box_value(harness).is_empty() {
+        press(harness, Key::Escape);
+    }
+    search_for(harness, query);
+    press(harness, Key::Enter);
+}
+
+fn alt(harness: &mut Harness<'_, AtlasApp>, arrow: Key) {
+    harness.key_press_modifiers(Modifiers::ALT, arrow);
+    harness.run();
+}
+
+fn side_button(harness: &mut Harness<'_, AtlasApp>, button: PointerButton) {
+    let pos = harness.state().canvas.center();
+    for pressed in [true, false] {
+        frame(
+            harness,
+            vec![Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+    harness.run();
+}
+
+/// The page the detail panel shows, by its path line.
+fn open_page(harness: &Harness<'_, AtlasApp>) -> Option<String> {
+    let app = harness.state();
+    app.vault
+        .pages
+        .iter()
+        .map(|page| page.rel_path.clone())
+        .find(|path| label_values(harness).contains(path))
+}
+
+#[test]
+fn alt_arrows_walk_back_and_forward_and_fly_to_the_page() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    let delta_row = harness.get_by_role_and_label(Role::Link, "delta").rect();
+    click_at(&mut harness, delta_row.center());
+    assert_eq!(open_page(&harness).as_deref(), Some("decisions/delta"));
+    open_hit(&mut harness, "epsilon");
+    assert_eq!(open_page(&harness).as_deref(), Some("system/epsilon"));
+
+    // Pan far away, so going back has to bring delta into view.
+    let app = harness.state_mut();
+    app.camera.flight = None;
+    app.camera.view.center += vec2(5000.0, 0.0);
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .canvas
+            .contains(node_on_screen(harness.state(), "decisions/delta"))
+    );
+
+    alt(&mut harness, Key::ArrowLeft);
+    assert_eq!(open_page(&harness).as_deref(), Some("decisions/delta"));
+    assert!(
+        harness
+            .state()
+            .canvas
+            .contains(node_on_screen(harness.state(), "decisions/delta"))
+    );
+    alt(&mut harness, Key::ArrowLeft);
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+    alt(&mut harness, Key::ArrowLeft);
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+
+    alt(&mut harness, Key::ArrowRight);
+    assert_eq!(open_page(&harness).as_deref(), Some("decisions/delta"));
+    alt(&mut harness, Key::ArrowRight);
+    assert_eq!(open_page(&harness).as_deref(), Some("system/epsilon"));
+}
+
+#[test]
+fn mouse_side_buttons_walk_back_and_forward_through_clicked_nodes() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let gamma = node_on_screen(harness.state(), "system/gamma");
+    click_at(&mut harness, gamma);
+    let alpha = node_on_screen(harness.state(), "projects/alpha");
+    click_at(&mut harness, alpha);
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+
+    side_button(&mut harness, PointerButton::Extra1);
+    assert_eq!(open_page(&harness).as_deref(), Some("system/gamma"));
+    side_button(&mut harness, PointerButton::Extra2);
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+}
+
+#[test]
+fn back_skips_a_page_deleted_since_it_was_visited() {
+    let dir = vault_copy("history-reload");
+    let mut harness = atlas(&dir, Some("projects/alpha"));
+    // Nothing links to epsilon, so deleting it leaves no ghost behind.
+    open_hit(&mut harness, "epsilon");
+    open_hit(&mut harness, "gamma");
+    assert_eq!(open_page(&harness).as_deref(), Some("system/gamma"));
+
+    fs::remove_file(dir.join("system/epsilon.md")).expect("delete epsilon");
+    wait_for_reload(&mut harness, |app| {
+        app.vault.page_by_path("system/epsilon").is_none()
+    });
+    harness.run();
+    alt(&mut harness, Key::ArrowLeft);
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn empty_panel_lists_recently_updated_pages_under_their_dates() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+    let date_y: Vec<f32> = ["2026-11-01", "2026-10-15", "2026-09-01", "2025-01-01"]
+        .iter()
+        .map(|date| label_rect(&harness, date).expect(date).center().y)
+        .collect();
+    assert!(
+        date_y.windows(2).all(|pair| pair[0] < pair[1]),
+        "{date_y:?}"
+    );
+    let row_y = |slug: &str| {
+        harness
+            .get_by_role_and_label(Role::Link, slug)
+            .rect()
+            .center()
+            .y
+    };
+    let (alpha, epsilon, gamma, delta, old) = (
+        row_y("alpha"),
+        row_y("epsilon"),
+        row_y("gamma"),
+        row_y("delta"),
+        row_y("old"),
+    );
+    assert!(date_y[0] < alpha && alpha < epsilon && epsilon < date_y[1]);
+    assert!(date_y[1] < gamma && gamma < date_y[2]);
+    assert!(date_y[2] < delta && delta < date_y[3]);
+    assert!(date_y[3] < old);
+    // Pages without a date are not listed.
+    assert_eq!(
+        harness
+            .query_all_by_role_and_label(Role::Link, "beta")
+            .count(),
+        0
+    );
+    let hints = label_values(&harness);
+    assert!(
+        hints.iter().any(|label| label.contains("search")
+            && label.contains("back, forward")
+            && label.contains("fit")),
+        "{hints:?}"
+    );
+
+    let gamma_row = harness.get_by_role_and_label(Role::Link, "gamma").rect();
+    click_at(&mut harness, gamma_row.center());
+    assert_eq!(open_page(&harness).as_deref(), Some("system/gamma"));
+}
+
+#[test]
+fn empty_search_box_offers_visited_pages_then_recent_ones() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let gamma = node_on_screen(harness.state(), "system/gamma");
+    click_at(&mut harness, gamma);
+    press(&mut harness, Key::Escape);
+    assert_eq!(open_page(&harness), None);
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    assert_eq!(
+        result_titles(&harness),
+        [
+            "Gamma network",
+            "Alpha project",
+            "Epsilon",
+            "Delta decision: adopt Tailscale",
+            "Old network notes",
+        ]
+    );
+    assert!(shows(&harness, "VISITED"));
+
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Enter);
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+}
+
+#[test]
+fn index_links_switch_changes_visible_links() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert_eq!(
+        toggled(&harness, Role::Switch),
+        [("Index links hidden".to_string(), false)]
+    );
+    // Body links: old->gamma, beta->alpha, alpha->gamma, alpha->beta, alpha->delta, alpha->nowhere.
+    assert_eq!(painted_edges(&harness), 6);
+
+    harness.get_by_role(Role::Switch).click();
+    harness.run();
+    assert_eq!(
+        toggled(&harness, Role::Switch),
+        [("Index links shown".to_string(), true)]
+    );
+    // Plus index->alpha and index->beta.
+    assert_eq!(painted_edges(&harness), 8);
+
+    harness.get_by_role(Role::Switch).click();
+    harness.run();
+    assert_eq!(painted_edges(&harness), 6);
+}
+
+#[test]
+fn hidden_index_links_do_not_affect_layout() {
+    let without_links = vault_copy("no-index-links");
+    fs::write(
+        without_links.join("index.md"),
+        "# Fixture index\n\nNo links.\n",
+    )
+    .expect("write");
+
+    let with_links = atlas(Path::new(FIXTURE), None);
+    let control = atlas(&without_links, None);
+
+    for path in [
+        "archive/old",
+        "decisions/delta",
+        "index",
+        "nowhere",
+        "prefs/beta",
+        "projects/alpha",
+        "system/epsilon",
+        "system/gamma",
+    ] {
+        assert_eq!(
+            world_position(with_links.state(), path),
+            world_position(control.state(), path),
+            "{path} moved because of hidden index links"
+        );
+    }
+    drop((with_links, control));
+    remove_copy(&without_links);
+}
+
+#[test]
+fn dragging_the_background_pans() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let alpha_before = node_on_screen(harness.state(), "projects/alpha");
+    let from = empty_canvas_point(harness.state());
+
+    drag(&mut harness, from, from + vec2(100.0, 50.0), 10);
+    harness.run();
+
+    let moved = node_on_screen(harness.state(), "projects/alpha") - alpha_before;
+    assert!(
+        (moved - vec2(100.0, 50.0)).length() < 0.5,
+        "graph moved by {moved:?}, the pointer by [100 50]"
+    );
+}
+
+#[test]
+fn wheel_zooms_around_the_cursor() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let app = harness.state();
+    let cursor = node_on_screen(app, "projects/alpha") + vec2(30.0, 20.0);
+    let zoom_before = app.camera.view.zoom;
+    let under_cursor = app.camera.to_world(app.canvas, cursor);
+    let gamma_before = node_on_screen(app, "system/gamma");
+
+    frame(&mut harness, vec![Event::PointerMoved(cursor)]);
+    frame(
+        &mut harness,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, 120.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    harness.run();
+
+    let app = harness.state();
+    let ratio = app.camera.view.zoom / zoom_before;
+    assert!(ratio > 1.05, "zoom changed by {ratio}");
+    let drift = app.camera.to_world(app.canvas, cursor) - under_cursor;
+    assert!(
+        drift.length() < 0.01,
+        "point under the cursor drifted {drift:?}"
+    );
+    // Every other point moves away from the cursor by the zoom ratio.
+    let expected = cursor + (gamma_before - cursor) * ratio;
+    let gamma_after = node_on_screen(app, "system/gamma");
+    assert!(
+        gamma_after.distance(expected) < 0.5,
+        "gamma at {gamma_after:?}, expected {expected:?}"
+    );
+}
+
+#[test]
+fn f_fits_the_graph_to_the_view() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let from = empty_canvas_point(harness.state());
+    let canvas = harness.state().canvas;
+    let to = if from.x < canvas.center().x {
+        Pos2::new(canvas.right() - 20.0, from.y)
+    } else {
+        Pos2::new(canvas.left() + 20.0, from.y)
+    };
+    drag(&mut harness, from, to, 10);
+    harness.run();
+    let outside = |app: &AtlasApp| {
+        graph_paths(app)
+            .iter()
+            .filter(|path| !app.canvas.contains(node_on_screen(app, path)))
+            .count()
+    };
+    assert!(
+        outside(harness.state()) > 0,
+        "the pan left some nodes off screen"
+    );
+
+    press(&mut harness, Key::F);
+
+    let app = harness.state();
+    assert_eq!(outside(app), 0);
+    let screen: Vec<Pos2> = graph_paths(app)
+        .iter()
+        .map(|path| node_on_screen(app, path))
+        .collect();
+    let bounds = egui::Rect::from_points(&screen);
+    let off_center = bounds.center() - app.canvas.center();
+    assert!(
+        off_center.length() < 25.0,
+        "graph centre is {off_center:?} from the canvas centre"
+    );
+}
+
+/// Tab until a kind chip has keyboard focus, as a keyboard user would reach one.
+fn focus_a_kind_chip(harness: &mut Harness<'_, AtlasApp>) {
+    for _ in 0..4 {
+        press(harness, Key::Tab);
+        if harness
+            .query_all_by_role(Role::CheckBox)
+            .any(|node| node.is_focused())
+        {
+            assert!(!search_box_focused(harness));
+            return;
+        }
+    }
+    panic!("Tab never reached a kind chip");
+}
+
+#[test]
+fn slash_focuses_search_while_a_button_has_focus() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    focus_a_kind_chip(&mut harness);
+
+    frame(
+        &mut harness,
+        vec![key(Key::Slash, true), Event::Text("/".into())],
+    );
+    frame(&mut harness, vec![key(Key::Slash, false)]);
+    harness.run();
+
+    assert!(search_box_focused(&harness));
+    assert_eq!(search_box_value(&harness), "");
+}
+
+#[test]
+fn f_fits_the_graph_while_a_button_has_focus() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let from = empty_canvas_point(harness.state());
+    let canvas = harness.state().canvas;
+    let to = if from.x < canvas.center().x {
+        Pos2::new(canvas.right() - 20.0, from.y)
+    } else {
+        Pos2::new(canvas.left() + 20.0, from.y)
+    };
+    drag(&mut harness, from, to, 10);
+    harness.run();
+    let outside = |app: &AtlasApp| {
+        graph_paths(app)
+            .iter()
+            .filter(|path| !app.canvas.contains(node_on_screen(app, path)))
+            .count()
+    };
+    assert!(outside(harness.state()) > 0);
+    focus_a_kind_chip(&mut harness);
+
+    press(&mut harness, Key::F);
+
+    assert_eq!(outside(harness.state()), 0);
+}
+
+// TEXT and TEXT_WEAK from app.rs; a switched-off chip paints both at 45 % alpha (114 of 255).
+const TEXT: [u8; 3] = [0xDA, 0xE0, 0xEA];
+const TEXT_WEAK: [u8; 3] = [0x84, 0x8F, 0xA3];
+
+fn rgba([r, g, b]: [u8; 3], alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+#[test]
+fn switched_off_kind_chip_dims_its_text() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let chip = |harness: &Harness<'_, AtlasApp>, label: &str| {
+        harness.get_by_role_and_label(Role::CheckBox, label).rect()
+    };
+    let system = chip(&harness, "System");
+    assert_eq!(painted_color(&harness, "System", system), rgba(TEXT, 255));
+    assert_eq!(painted_color(&harness, "2", system), rgba(TEXT_WEAK, 255));
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "System")
+        .click();
+    harness.run();
+
+    let system = chip(&harness, "System");
+    assert_eq!(painted_color(&harness, "System", system), rgba(TEXT, 114));
+    assert_eq!(painted_color(&harness, "2", system), rgba(TEXT_WEAK, 114));
+    let projects = chip(&harness, "Projects");
+    assert_eq!(
+        painted_color(&harness, "Projects", projects),
+        rgba(TEXT, 255)
+    );
+}
+
+#[test]
+fn index_links_switch_text_is_weak_while_off() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let pill = harness.get_by_role(Role::Switch).rect();
+    assert_eq!(
+        painted_color(&harness, "Index links hidden", pill),
+        rgba(TEXT_WEAK, 255)
+    );
+
+    harness.get_by_role(Role::Switch).click();
+    harness.run();
+    let pill = harness.get_by_role(Role::Switch).rect();
+    assert_eq!(
+        painted_color(&harness, "Index links shown", pill),
+        rgba(TEXT, 255)
+    );
+}
+
+#[test]
+fn graph_label_keeps_its_layout_when_its_alpha_changes() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let canvas = harness.state().canvas;
+    let epsilon_label = |harness: &Harness<'_, AtlasApp>| {
+        let shape = text_shape(harness, "epsilon", canvas).expect("epsilon is labelled");
+        let Shape::Text(text) = &shape.shape else {
+            unreachable!()
+        };
+        (text.galley.clone(), glyph_color(harness, shape.clone()))
+    };
+    let (galley_before, color_before) = epsilon_label(&harness);
+
+    // Hovering alpha dims every page that is not alpha or one of its neighbours.
+    let alpha = node_on_screen(harness.state(), "projects/alpha");
+    frame(&mut harness, vec![Event::PointerMoved(alpha)]);
+    harness.run();
+
+    let (galley_after, color_after) = epsilon_label(&harness);
+    assert!(
+        color_after.a() < color_before.a(),
+        "{color_before:?} -> {color_after:?}"
+    );
+    assert!(
+        Arc::ptr_eq(&galley_before, &galley_after),
+        "a new text layout for every alpha"
+    );
+}
+
+/// Node labels painted on the canvas, with the rectangle each one covers.
+fn painted_labels(harness: &Harness<'_, AtlasApp>) -> Vec<(String, egui::Rect)> {
+    let app = harness.state();
+    let canvas = app.canvas;
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|clipped| clipped.clip_rect == canvas)
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) => Some((
+                text.galley.text().to_string(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => None,
+        })
+        .filter(|(text, _)| app.vault.pages.iter().any(|page| &page.slug == text))
+        .collect()
+}
+
+fn assert_no_overlap(labels: &[(String, egui::Rect)]) {
+    for (i, (a, a_rect)) in labels.iter().enumerate() {
+        for (b, b_rect) in &labels[i + 1..] {
+            assert!(
+                !a_rect.intersects(*b_rect),
+                "{a} {a_rect:?} overlaps {b} {b_rect:?}"
+            );
+        }
+    }
+}
+
+/// Zoom out so far that every node lies within a few pixels of the others.
+fn zoom_far_out(harness: &mut Harness<'_, AtlasApp>) {
+    let app = harness.state_mut();
+    app.camera.flight = None;
+    app.camera.view.zoom = 0.1;
+    harness.run();
+}
+
+#[test]
+fn search_matched_labels_do_not_overlap() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    // Matches gamma, alpha and old, which link to each other.
+    type_text(&mut harness, "gamma");
+    zoom_far_out(&mut harness);
+
+    let labels = painted_labels(&harness);
+    assert!(!labels.is_empty());
+    assert_no_overlap(&labels);
+}
+
+#[test]
+fn hovered_node_keeps_its_label_and_neighbour_labels_do_not_overlap() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    zoom_far_out(&mut harness);
+    // Alpha links to gamma, beta, delta and nowhere.
+    let alpha = node_on_screen(harness.state(), "projects/alpha");
+    frame(&mut harness, vec![Event::PointerMoved(alpha)]);
+    harness.run();
+
+    let labels = painted_labels(&harness);
+    assert!(labels.iter().any(|(text, _)| text == "alpha"), "{labels:?}");
+    assert_no_overlap(&labels);
+}
+
+#[test]
+fn dragged_node_moves_and_stays_where_dropped() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let app = harness.state();
+    let grab = node_on_screen(app, "projects/alpha");
+    let drop_at = grab + vec2(120.0, -80.0);
+    let origin_before = app.camera.to_screen(app.canvas, Vec2::ZERO);
+
+    drag(&mut harness, grab, drop_at, 12);
+    harness.run();
+
+    let app = harness.state();
+    assert_eq!(
+        app.camera.to_screen(app.canvas, Vec2::ZERO),
+        origin_before,
+        "the drag panned the view instead of moving the node"
+    );
+    let alpha = node_on_screen(app, "projects/alpha");
+    assert!(
+        alpha.distance(drop_at) < 0.5,
+        "alpha at {alpha:?}, dropped at {drop_at:?}"
+    );
+
+    // Reheat the layout: the dropped node still does not move.
+    harness.get_by_role(Role::Switch).click();
+    harness.run();
+    let alpha = node_on_screen(harness.state(), "projects/alpha");
+    assert!(alpha.distance(drop_at) < 0.5, "alpha drifted to {alpha:?}");
+}
+
+#[test]
+fn quick_grab_of_a_node_moves_the_node() {
+    // A brisk hand covers more than a node's radius in the frame where the drag is recognised.
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    let app = harness.state();
+    let grab = node_on_screen(app, "projects/alpha");
+    let drop_at = grab + vec2(120.0, -80.0);
+    let origin_before = app.camera.to_screen(app.canvas, Vec2::ZERO);
+
+    // 24 px in the first frame: about 1,400 px/s at 60 Hz. Alpha's reach at this zoom is 18 px.
+    drag(&mut harness, grab, drop_at, 6);
+    harness.run();
+
+    let app = harness.state();
+    assert_eq!(
+        app.camera.to_screen(app.canvas, Vec2::ZERO),
+        origin_before,
+        "the drag panned the view instead of moving the node"
+    );
+    let alpha = node_on_screen(app, "projects/alpha");
+    assert!(
+        alpha.distance(drop_at) < 0.5,
+        "alpha at {alpha:?}, dropped at {drop_at:?}"
+    );
+}
+
+/// Step frames until `reloaded` holds; the watcher polls every 2 s.
+fn wait_for_reload(harness: &mut Harness<'_, AtlasApp>, reloaded: impl Fn(&AtlasApp) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !reloaded(harness.state()) {
+        assert!(Instant::now() < deadline, "no reload within 10 s");
+        std::thread::sleep(Duration::from_millis(50));
+        harness.step();
+    }
+}
+
+fn positions(app: &AtlasApp, paths: &[String]) -> Vec<[f32; 2]> {
+    paths.iter().map(|path| world_position(app, path)).collect()
+}
+
+#[test]
+fn live_reload_picks_up_edits_without_restart_and_keeps_positions() {
+    let dir = vault_copy("reload");
+    let mut harness = atlas(&dir, None);
+    assert!(shows(&harness, "7 pages"));
+    assert!(shows(&harness, "6 links"));
+    let grab = node_on_screen(harness.state(), "system/epsilon");
+    drag(&mut harness, grab, grab + vec2(-60.0, 40.0), 12);
+    harness.run();
+    let existing = graph_paths(harness.state());
+    let before = positions(harness.state(), &existing);
+
+    // A text-only edit: picked up, and the graph does not move at all.
+    fs::write(
+        dir.join("system/epsilon.md"),
+        "---
+type: system
+tags: [storage]
+updated: 2026-08-01
+---
+
+# Epsilon
+
+Holds the backup disks and the offsite copy.
+",
+    )
+    .expect("edit epsilon");
+    wait_for_reload(&mut harness, |app| {
+        app.vault
+            .page_by_path("system/epsilon")
+            .is_some_and(|page| page.body.contains("offsite"))
+    });
+    harness.run();
+    assert_eq!(positions(harness.state(), &existing), before);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+    type_text(&mut harness, "offsite");
+    assert_eq!(result_titles(&harness), ["Epsilon"]);
+    press(&mut harness, Key::Escape);
+
+    // A new page and a new link: picked up, and existing nodes continue from where they were.
+    fs::write(
+        dir.join("system/zeta.md"),
+        "---
+type: system
+---
+
+# Zeta
+
+Backs up to [[epsilon]].
+",
+    )
+    .expect("write zeta");
+    fs::write(
+        dir.join("prefs/beta.md"),
+        "Beta is a preference page without frontmatter.
+
+See [[first-letter]] for the project it serves, and [[delta]].
+",
+    )
+    .expect("edit beta");
+    wait_for_reload(&mut harness, |app| {
+        app.vault.page_by_path("system/zeta").is_some()
+    });
+    let at_reload = positions(harness.state(), &existing);
+    harness.run();
+
+    // 7 pages + zeta; 6 body links + zeta->epsilon + beta->delta.
+    assert!(shows(&harness, "8 pages"));
+    assert!(shows(&harness, "8 links"));
+    assert!(graph_paths(harness.state()).contains(&"system/zeta".to_string()));
+    let epsilon = existing
+        .iter()
+        .position(|path| path == "system/epsilon")
+        .unwrap();
+    assert_eq!(
+        at_reload[epsilon], before[epsilon],
+        "the dropped node moved"
+    );
+    assert_eq!(
+        world_position(harness.state(), "system/epsilon"),
+        before[epsilon],
+        "the dropped node moved while the layout settled"
+    );
+    // The new link pulls its ends, so the reload frame's three layout steps move nodes a
+    // little (measured: at most 15.5). Laid out from scratch instead, nodes land up to 105.5
+    // away. Half a link length separates the two.
+    for ((path, was), now) in existing.iter().zip(&before).zip(&at_reload) {
+        let moved = Vec2::new(now[0] - was[0], now[1] - was[1]).length();
+        assert!(moved < 30.0, "{path} jumped {moved} on reload");
+    }
+
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn settled_app_requests_no_repaint() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.step();
+    assert_eq!(repaint_delay(&harness), Duration::MAX);
+
+    // Also after an interaction has finished animating, with the pointer resting on a node.
+    let alpha = node_on_screen(harness.state(), "projects/alpha");
+    click_at(&mut harness, alpha);
+    harness.step();
+    assert_eq!(repaint_delay(&harness), Duration::MAX);
+}
+
+/// Steps frames with no new input until the app stops asking for an immediate repaint. With
+/// no text field focused it must then ask for no repaint at all; a focused text field may keep
+/// a slow timer for its blinking cursor.
+fn check_goes_quiet(
+    harness: &mut Harness<'_, AtlasApp>,
+    state: &str,
+    typing: bool,
+    failures: &mut Vec<String>,
+) {
+    const FRAMES: usize = 150;
+    for _ in 0..FRAMES {
+        let delay = repaint_delay(harness);
+        if delay > Duration::ZERO {
+            if !typing && delay != Duration::MAX {
+                failures.push(format!("{state}: quiet but asks again after {delay:?}"));
+            }
+            return;
+        }
+        harness.step();
+    }
+    failures.push(format!(
+        "{state}: still repainting after {FRAMES} frames, {:?}",
+        harness.ctx.repaint_causes()
+    ));
+}
+
+fn open_search(harness: &mut Harness<'_, AtlasApp>, query: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run_steps(2);
+    if !query.is_empty() {
+        harness.event(Event::Text(query.to_string()));
+        harness.run_steps(2);
+    }
+}
+
+/// Press on alpha and move it a little, leaving the button down.
+fn hold_alpha(harness: &mut Harness<'_, AtlasApp>) {
+    let grab = node_on_screen(harness.state(), "projects/alpha");
+    frame(harness, vec![Event::PointerMoved(grab)]);
+    frame(harness, vec![button(grab, true)]);
+    for i in 1..=6 {
+        frame(
+            harness,
+            vec![Event::PointerMoved(grab + vec2(10.0 * i as f32, 0.0))],
+        );
+    }
+}
+
+#[test]
+fn every_idle_state_stops_repainting() {
+    type Setup = fn(&mut Harness<'_, AtlasApp>);
+    let states: [(&str, bool, Setup); 13] = [
+        ("after dropping a dragged node", false, |h| {
+            let grab = node_on_screen(h.state(), "projects/alpha");
+            drag(h, grab, grab + vec2(80.0, 40.0), 8);
+        }),
+        ("with a node held still", false, hold_alpha),
+        // Windows hands mouse capture to another window and winit sends no button release.
+        ("after the window lost focus mid-drag", false, |h| {
+            hold_alpha(h);
+            frame(h, vec![Event::WindowFocused(false), Event::PointerGone]);
+        }),
+        ("after a kind chip off and on", false, |h| {
+            let chip = h
+                .get_by_role_and_label(Role::CheckBox, "System")
+                .rect()
+                .center();
+            click_at(h, chip);
+            click_at(h, chip);
+        }),
+        ("with every kind chip off", false, |h| {
+            for label in [
+                "Projects",
+                "System",
+                "Decisions",
+                "Prefs",
+                "Meta",
+                "Other",
+                "Missing",
+            ] {
+                let chip = h
+                    .get_by_role_and_label(Role::CheckBox, label)
+                    .rect()
+                    .center();
+                click_at(h, chip);
+            }
+        }),
+        ("after the index-links switch", false, |h| {
+            let switch = h.get_by_role(Role::Switch).rect().center();
+            click_at(h, switch);
+        }),
+        ("after select then Esc", false, |h| {
+            let alpha = node_on_screen(h.state(), "projects/alpha");
+            click_at(h, alpha);
+            frame(h, vec![key(Key::Escape, true), key(Key::Escape, false)]);
+        }),
+        ("after a search, box focused", true, |h| {
+            open_search(h, "gamma")
+        }),
+        ("after a search and Enter", false, |h| {
+            open_search(h, "gamma");
+            frame(h, vec![key(Key::Enter, true), key(Key::Enter, false)]);
+        }),
+        ("with the search box focused and empty", true, |h| {
+            open_search(h, "")
+        }),
+        ("with the pointer resting over a node", false, |h| {
+            let alpha = node_on_screen(h.state(), "projects/alpha");
+            frame(h, vec![Event::PointerMoved(alpha)]);
+        }),
+        ("with the pointer resting over a kind chip", false, |h| {
+            let chip = h
+                .get_by_role_and_label(Role::CheckBox, "System")
+                .rect()
+                .center();
+            frame(h, vec![Event::PointerMoved(chip)]);
+        }),
+        ("with the pointer resting over a result row", true, |h| {
+            open_search(h, "gamma");
+            let row = h
+                .query_all_by_role(Role::ListBoxOption)
+                .next()
+                .unwrap()
+                .rect()
+                .center();
+            frame(h, vec![Event::PointerMoved(row)]);
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (state, typing, setup) in states {
+        let mut harness = atlas(Path::new(FIXTURE), None);
+        setup(&mut harness);
+        check_goes_quiet(&mut harness, state, typing, &mut failures);
+    }
+
+    let dir = vault_copy("quiet-after-reload");
+    let mut harness = atlas(&dir, None);
+    fs::write(
+        dir.join("prefs/beta.md"),
+        "Beta links to [[delta]] now.
+",
+    )
+    .expect("edit beta");
+    wait_for_reload(&mut harness, |app| {
+        app.vault
+            .page_by_path("prefs/beta")
+            .is_some_and(|page| page.body.contains("now"))
+    });
+    check_goes_quiet(&mut harness, "after a live reload", false, &mut failures);
+    drop(harness);
+    remove_copy(&dir);
+
+    assert!(failures.is_empty(), "{failures:#?}");
+}
