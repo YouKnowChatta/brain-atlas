@@ -80,6 +80,12 @@ A page's title is its first `# ` heading. Without one, the title is the file nam
 
 Links from the top-level `index.md` are hidden until you switch on `Index links`. An index links to everything, and those links pull the whole graph into one knot.
 
+## Download
+
+The [releases page](https://github.com/YouKnowChatta/brain-atlas/releases) has a zip with a Windows exe, for anyone who would rather not install Rust. Unzip it anywhere and run `brain-atlas.exe`. The exe is not signed, so Windows warns about an unknown publisher the first time you start it.
+
+There is no Linux download yet. Build it from source.
+
 ## Build and run
 
 You need Rust 1.95 or newer.
