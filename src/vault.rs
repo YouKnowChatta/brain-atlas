@@ -496,22 +496,24 @@ pub struct WikiLink<'a> {
     pub label: Option<&'a str>,
 }
 
-/// Every wikilink in `text`, skipping fenced code blocks and inline code spans.
+/// Every wikilink and `![[embed]]` in `text`, outside code as Markdown reads it.
 pub fn wikilinks(text: &str) -> Vec<WikiLink<'_>> {
     if !text.contains("[[") {
         return Vec::new();
     }
-    Parser::new_ext(text, Options::ENABLE_WIKILINKS)
+    Parser::new_ext(text, Options::ENABLE_WIKILINKS | Options::ENABLE_FOOTNOTES)
         .into_offset_iter()
         .filter_map(|(event, range)| {
-            let Event::Start(Tag::Link {
-                link_type: LinkType::WikiLink { .. },
-                ..
-            }) = event
+            let (Event::Start(Tag::Link { link_type, .. })
+            | Event::Start(Tag::Image { link_type, .. })) = event
             else {
                 return None;
             };
-            let inner = &text[range.start + 2..range.end - 2];
+            if !matches!(link_type, LinkType::WikiLink { .. }) {
+                return None;
+            }
+            let inner = text[range.clone()].trim_start_matches('!');
+            let inner = &inner[2..inner.len() - 2];
             if inner.contains(['[', '\n']) {
                 return None;
             }

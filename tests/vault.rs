@@ -109,6 +109,28 @@ fn quoted_fences_indented_blocks_and_wrapped_code_spans_hold_no_links() {
 }
 
 #[test]
+fn embeds_and_footnotes_hold_links() {
+    let dir = temp_dir("embeds");
+    fs::write(
+        dir.join("note.md"),
+        "![[target]]\n\nText[^1]\n\n[^1]: [[other]]\n",
+    )
+    .unwrap();
+    fs::write(dir.join("target.md"), "").unwrap();
+    fs::write(dir.join("other.md"), "").unwrap();
+    let vault = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        link_rows(&vault),
+        [
+            ("note".to_string(), "other".to_string(), LinkOrigin::Body),
+            ("note".to_string(), "target".to_string(), LinkOrigin::Body),
+        ]
+    );
+}
+
+#[test]
 fn repeated_aliases_for_one_page_still_resolve() {
     let dir = temp_dir("aliases");
     fs::write(
