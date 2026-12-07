@@ -1845,41 +1845,53 @@ fn single_line_job(sections: Vec<(String, f32, Color32)>, width: f32) -> egui::t
     job
 }
 
-/// egui's bundled fonts lack arrows and many symbols the vault uses (`→`, `↔`, `✓`). Append the
-/// first system font found that has them, as a last-resort fallback.
-const FALLBACK_FONTS: &[&str] = &[
-    "C:/Windows/Fonts/seguisym.ttf",
-    "C:/Windows/Fonts/segoeui.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+/// egui's bundled fonts lack arrows and many symbols the vault uses (`→`, `↔`, `✓`).
+/// Noto puts these in separate fonts. Use the first installed path in each group.
+const FALLBACK_FONTS: &[&[&str]] = &[
+    &[
+        "C:/Windows/Fonts/seguisym.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    ],
+    &[
+        "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+    ],
+    &[
+        "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+    ],
 ];
 
-fn add_fallback_font(ctx: &egui::Context) {
-    let Some(bytes) = FALLBACK_FONTS
-        .iter()
-        .find_map(|path| std::fs::read(path).ok())
-    else {
-        return;
-    };
-    let families = [egui::FontFamily::Proportional, egui::FontFamily::Monospace]
-        .into_iter()
-        .map(|family| egui::epaint::text::InsertFontFamily {
-            family,
-            priority: egui::epaint::text::FontPriority::Lowest,
-        })
-        .collect();
-    ctx.add_font(egui::epaint::text::FontInsert {
-        name: "system-fallback".into(),
-        data: egui::FontData::from_owned(bytes),
-        families,
-    });
+fn add_fallback_fonts(ctx: &egui::Context) {
+    for paths in FALLBACK_FONTS {
+        let Some((path, bytes)) = paths
+            .iter()
+            .find_map(|&path| std::fs::read(path).ok().map(|bytes| (path, bytes)))
+        else {
+            continue;
+        };
+        let families = [egui::FontFamily::Proportional, egui::FontFamily::Monospace]
+            .into_iter()
+            .map(|family| egui::epaint::text::InsertFontFamily {
+                family,
+                priority: egui::epaint::text::FontPriority::Lowest,
+            })
+            .collect();
+        ctx.add_font(egui::epaint::text::FontInsert {
+            name: path.into(),
+            data: egui::FontData::from_owned(bytes),
+            families,
+        });
+    }
 }
 
 fn apply_theme(ctx: &egui::Context) {
-    add_fallback_font(ctx);
+    add_fallback_fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         let visuals = &mut style.visuals;

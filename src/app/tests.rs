@@ -297,6 +297,16 @@ fn label_values(harness: &Harness<'_, AtlasApp>) -> Vec<String> {
 }
 
 #[test]
+fn fallback_fonts_draw_arrows_and_the_code_copy_icon() {
+    let harness = atlas(Path::new(FIXTURE), Some("system/gamma"));
+    assert!(
+        harness
+            .ctx
+            .fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::proportional(14.0), "←→↔✓🗐"))
+    );
+}
+
+#[test]
 fn detail_panel_opens_about_600_px_wide() {
     let harness = atlas(Path::new(FIXTURE), None);
     // The window is 1600 px wide and the canvas takes what the panel leaves.
