@@ -626,10 +626,9 @@ impl Resolver {
 
     fn resolve(&self, target: &str) -> Option<PageId> {
         fn unique(ids: Option<&Vec<PageId>>) -> Option<PageId> {
-            match ids.map(Vec::as_slice) {
-                Some([id]) => Some(*id),
-                _ => None,
-            }
+            let ids = ids?;
+            let first = *ids.first()?;
+            ids.iter().all(|&id| id == first).then_some(first)
         }
         if let Some(&id) = self.by_path.get(target) {
             return Some(id);

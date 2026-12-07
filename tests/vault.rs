@@ -109,6 +109,32 @@ fn quoted_fences_indented_blocks_and_wrapped_code_spans_hold_no_links() {
 }
 
 #[test]
+fn repeated_aliases_for_one_page_still_resolve() {
+    let dir = temp_dir("aliases");
+    fs::write(
+        dir.join("lunch.md"),
+        "---\naliases: [Meal, Meal, meal, shared]\n---\n",
+    )
+    .unwrap();
+    fs::write(dir.join("dinner.md"), "---\naliases: [shared]\n---\n").unwrap();
+    fs::write(dir.join("today.md"), "[[Meal]] [[MEAL]] [[shared]]\n").unwrap();
+    let vault = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(vault.stats().links, 2);
+    assert_eq!(
+        vault
+            .unresolved()
+            .map(|(_, target)| target)
+            .collect::<Vec<_>>(),
+        ["shared"]
+    );
+    let lunch = vault.page_by_path("lunch").unwrap().id;
+    assert_eq!(vault.resolve("Meal"), Some(lunch));
+    assert_eq!(vault.resolve("MEAL"), Some(lunch));
+}
+
+#[test]
 fn frontmatter_fields_are_parsed() {
     let vault = fixture();
     let alpha = vault.page_by_path("projects/alpha").unwrap();
