@@ -1376,6 +1376,26 @@ fn positions(app: &AtlasApp, paths: &[String]) -> Vec<[f32; 2]> {
 }
 
 #[test]
+fn enter_during_reload_does_not_open_a_different_page() {
+    let dir = vault_copy("reload-search");
+    let mut harness = atlas(&dir, None);
+    open_search(&mut harness, "epsilon");
+    assert_eq!(highlighted_result(&harness).as_deref(), Some("Epsilon"));
+
+    fs::remove_file(dir.join("system/epsilon.md")).expect("remove epsilon");
+    let (tx, rx) = std::sync::mpsc::channel();
+    harness.state_mut().reloads = Some(rx);
+    tx.send(Vault::load(&dir).expect("edited vault loads"))
+        .expect("queue a reload for the Enter frame");
+    press(&mut harness, Key::Enter);
+
+    assert!(shows(&harness, "6 pages"));
+    assert_eq!(open_page(&harness), None);
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
 fn live_reload_picks_up_edits_without_restart_and_keeps_positions() {
     let dir = vault_copy("reload");
     let mut harness = atlas(&dir, None);

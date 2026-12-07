@@ -1534,12 +1534,12 @@ impl eframe::App for AtlasApp {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
 
+        self.handle_keys(&ctx, now);
         let latest = self.reloads.as_ref().and_then(|rx| rx.try_iter().last());
         if let Some(vault) = latest {
             self.apply_vault(vault);
         }
 
-        self.handle_keys(&ctx, now);
         let search_rect = self.top_bar(ui);
         self.search
             .refresh(&self.index, &self.vault, &self.history, self.kinds);
