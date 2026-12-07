@@ -434,6 +434,7 @@ dependencies = [
  "egui_commonmark",
  "egui_kittest",
  "image",
+ "pulldown-cmark",
 ]
 
 [[package]]

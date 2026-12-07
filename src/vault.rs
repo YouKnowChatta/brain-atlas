@@ -1,5 +1,5 @@
 //! A vault as data: pages, the links between them, and ghost pages for links that
-//! point nowhere. Pure std; the UI and the CLI both read this.
+//! point nowhere. The UI and the CLI both read this.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -7,6 +7,8 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PageId(pub u32);
@@ -484,18 +486,35 @@ pub struct WikiLink<'a> {
 
 /// Every wikilink in `text`, skipping fenced code blocks and inline code spans.
 pub fn wikilinks(text: &str) -> Vec<WikiLink<'_>> {
-    let mut out = Vec::new();
-    let mut fence = None;
-    let mut line_start = 0;
-    for line in text.split_inclusive('\n') {
-        let offset = line_start;
-        line_start += line.len();
-        if update_fence(&mut fence, line) || fence.is_some() {
-            continue;
-        }
-        scan_line(line, offset, &mut out);
+    if !text.contains("[[") {
+        return Vec::new();
     }
-    out
+    Parser::new_ext(text, Options::ENABLE_WIKILINKS)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let Event::Start(Tag::Link {
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) = event
+            else {
+                return None;
+            };
+            let inner = &text[range.start + 2..range.end - 2];
+            if inner.contains(['[', '\n']) {
+                return None;
+            }
+            let (target, label) = match inner.split_once('|') {
+                Some((target, label)) => (target, Some(label.trim())),
+                None => (inner, None),
+            };
+            let target = clean_target(target);
+            (!target.is_empty()).then_some(WikiLink {
+                range,
+                target,
+                label,
+            })
+        })
+        .collect()
 }
 
 /// Tracks ``` / ~~~ fences. Returns true when `line` opens or closes one.
@@ -525,61 +544,6 @@ fn update_fence(fence: &mut Option<(u8, usize)>, line: &str) -> bool {
         }
         Some(_) => false,
     }
-}
-
-fn scan_line<'a>(line: &'a str, offset: usize, out: &mut Vec<WikiLink<'a>>) {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-            i = match closing_backticks(bytes, i + run, run) {
-                Some(close) => close + run,
-                None => i + run,
-            };
-            continue;
-        }
-        if bytes[i..].starts_with(b"[[") {
-            if let Some(len) = line[i + 2..].find("]]") {
-                let inner = &line[i + 2..i + 2 + len];
-                let end = i + 2 + len + 2;
-                if !inner.contains('[') {
-                    let (target_part, label) = match inner.split_once('|') {
-                        Some((target, label)) => (target, Some(label.trim())),
-                        None => (inner, None),
-                    };
-                    let target = clean_target(target_part);
-                    if !target.is_empty() {
-                        out.push(WikiLink {
-                            range: offset + i..offset + end,
-                            target,
-                            label,
-                        });
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-}
-
-/// Start of the next run of exactly `run` backticks at or after `from`.
-fn closing_backticks(bytes: &[u8], from: usize, run: usize) -> Option<usize> {
-    let mut j = from;
-    while j < bytes.len() {
-        if bytes[j] == b'`' {
-            let len = bytes[j..].iter().take_while(|&&b| b == b'`').count();
-            if len == run {
-                return Some(j);
-            }
-            j += len;
-        } else {
-            j += 1;
-        }
-    }
-    None
 }
 
 /// `folder/name#heading` → `folder/name`; drops a `.md` suffix and a leading `./` or `/`.

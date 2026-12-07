@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 
 use brain_atlas::vault::{Kind, LinkOrigin, Stats, Vault, plain_line};
@@ -5,6 +6,13 @@ use brain_atlas::vault::{Kind, LinkOrigin, Stats, Vault, plain_line};
 fn fixture() -> Vault {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault");
     Vault::load(&root).expect("fixture vault loads")
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("brain-atlas-vault-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 fn link_rows(vault: &Vault) -> Vec<(String, String, LinkOrigin)> {
@@ -80,6 +88,24 @@ fn code_spans_and_fences_hold_no_links() {
     assert!(vault.page_by_path("nowhere").is_some());
     assert!(vault.page_by_path("not-a-link").is_none());
     assert!(vault.page_by_path("fenced-link").is_none());
+}
+
+#[test]
+fn quoted_fences_indented_blocks_and_wrapped_code_spans_hold_no_links() {
+    let dir = temp_dir("code");
+    fs::write(
+        dir.join("note.md"),
+        "> ```sh\n> [[quoted-code]]\n> ```\n\n    [[indented-code]]\n\n`wrapped\n[[inline-code]]` [[target]]\n",
+    )
+    .unwrap();
+    fs::write(dir.join("target.md"), "").unwrap();
+    let vault = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        link_rows(&vault),
+        [("note".to_string(), "target".to_string(), LinkOrigin::Body)]
+    );
 }
 
 #[test]

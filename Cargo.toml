@@ -17,6 +17,8 @@ eframe = { version = "=0.38.0", default-features = false, features = [
     "wayland",
 ] }
 egui_commonmark = { version = "=0.27.0", default-features = false, features = ["pulldown_cmark"] }
+# Already in egui_commonmark's tree; used to find the wikilinks outside code.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 # Already in eframe's tree (via arboard); used only to encode the --screenshot PNG.
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
