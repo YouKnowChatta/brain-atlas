@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+          - os: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Check the example vault with the release build
+        shell: bash
+        run: ./target/release/brain-atlas${{ runner.os == 'Windows' && '.exe' || '' }} --check examples/vault
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir dist
+          tar -czf "dist/brain-atlas-${version}-linux-x64.tar.gz" LICENSE -C target/release brain-atlas
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          New-Item -ItemType Directory -Path dist
+          Compress-Archive -LiteralPath 'target/release/brain-atlas.exe', 'LICENSE' -DestinationPath "dist/brain-atlas-${version}-windows-x64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: brain-atlas-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: brain-atlas-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA-256 sums
+        working-directory: dist
+        run: sha256sum -- *.zip *.tar.gz > SHA256SUMS.txt
+      - name: Create draft release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ./*.zip ./*.tar.gz SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "${GITHUB_REF_NAME#v}" --notes ''
