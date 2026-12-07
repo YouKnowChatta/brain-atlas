@@ -299,6 +299,18 @@ fn collect_markdown(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -
         if file_type.is_dir() {
             collect_markdown(root, &path, out)?;
         } else if let Some(stem) = name.strip_suffix(".md") {
+            let is_file = if file_type.is_symlink() {
+                match path.metadata() {
+                    Ok(meta) => meta.is_file(),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                    Err(err) => return Err(err),
+                }
+            } else {
+                file_type.is_file()
+            };
+            if !is_file {
+                continue;
+            }
             let parent = path
                 .parent()
                 .unwrap_or(root)

@@ -177,6 +177,25 @@ fn missing_vault_is_an_error() {
     assert!(Vault::load(&root).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn markdown_symlinks_are_loaded_only_if_they_point_to_files() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("symlinks");
+    fs::create_dir(dir.join("notes")).unwrap();
+    fs::write(dir.join("notes/target.md"), "# Real note\n").unwrap();
+    symlink("notes/target.md", dir.join("linked.md")).unwrap();
+    symlink("notes", dir.join("folder.md")).unwrap();
+    symlink("gone", dir.join("dangling.md")).unwrap();
+    let loaded = Vault::load(&dir);
+    let _ = fs::remove_dir_all(&dir);
+
+    let vault = loaded.expect("vault loads");
+    assert_eq!(vault.stats().pages, 2);
+    assert_eq!(vault.page_by_path("linked").unwrap().title, "Real note");
+}
+
 #[test]
 fn summary_is_the_first_paragraph_as_plain_text() {
     let vault = fixture();
