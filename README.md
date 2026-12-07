@@ -82,9 +82,9 @@ Links from the top-level `index.md` are hidden until you switch on `Index links`
 
 ## Download
 
-The [releases page](https://github.com/YouKnowChatta/brain-atlas/releases) has a zip with a Windows exe, for anyone who would rather not install Rust. Unzip it anywhere and run `brain-atlas.exe`. The exe is not signed, so Windows warns about an unknown publisher the first time you start it.
+I put x64 downloads for Windows and Linux on the [releases page](https://github.com/YouKnowChatta/brain-atlas/releases). On Windows, unzip the file anywhere and run `brain-atlas.exe`. The exe is not signed, so Windows warns about an unknown publisher the first time you start it.
 
-There is no Linux download yet. Build it from source.
+On Linux, unpack the `.tar.gz` and run `./brain-atlas` from the folder where you unpacked it. Arrows and other symbols need `noto-fonts`. The release also has a `SHA256SUMS.txt` file for both downloads.
 
 ## Build and run
 
@@ -107,16 +107,16 @@ The window opens against the right edge of the primary monitor, top-aligned, at 
 On Arch:
 
 ```sh
-sudo pacman -S --needed rust base-devel
+sudo pacman -S --needed rust base-devel noto-fonts
 cargo build --release
 ./target/release/brain-atlas
 ```
 
-The build includes both X11 and Wayland support. Arrows and other symbols in page text need `ttf-dejavu` or `noto-fonts`, and the app uses the first of the two it finds. On Linux the window manager decides where the window opens.
+The build includes both X11 and Wayland support. Install `noto-fonts` for arrows and other symbols in the controls and page text. On Linux the window manager decides where the window opens.
 
 ### Tests
 
-`cargo test` runs everything. Most tests read a small fixture vault in `tests/fixtures/vault/`, and the UI tests run headless.
+`cargo test` runs everything. Most tests read a small fixture vault in `tests/fixtures/vault/`, and the UI tests run headless. On Linux the UI tests need `noto-fonts`.
 
 ## Keys
 
@@ -174,7 +174,7 @@ With a search active, an open page lists its own matching lines above the body.
 
 ## Status and limits
 
-I built this on Windows 11 and use it there. On Linux it type-checks for `x86_64-unknown-linux-gnu`, but I have not run it on Linux yet.
+I built this on Windows 11 and use it there. On Arch Linux I ran the tests and `--check`, and took a screenshot under a virtual X11 display. I have not used it on a Linux desktop or tried it on Wayland.
 
 Measured on one desktop with a 112-page vault, the release exe is about 6 MB. Start to first frame takes about a quarter of a second, with a median of 253 ms over 5 runs. A search takes 0.17 to 0.44 ms per keystroke.
 
