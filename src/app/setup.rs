@@ -182,7 +182,7 @@ impl SetupScreen {
                     ui.label(
                         RichText::new(error)
                             .size(13.0)
-                            .color(kind_color(Kind::Missing)),
+                            .color(kind_color(Kind::MISSING)),
                     );
                 }
                 ui.add_space(18.0);

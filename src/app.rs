@@ -20,7 +20,7 @@ use crate::layout::{Layout, LayoutNode};
 use crate::placement;
 use crate::recent::{Heading, recent};
 use crate::search::{Hit, Query, SearchIndex};
-use crate::vault::{self, KINDS, Kind, KindSet, LinkOrigin, PageId, Vault};
+use crate::vault::{self, Kind, KindSet, LinkOrigin, MAX_KINDS, PageId, Vault};
 
 mod recent;
 mod results;
@@ -190,7 +190,7 @@ impl Graph {
                 let page = vault.page(id);
                 LayoutNode {
                     key: page.rel_path.clone(),
-                    group: page.kind as usize,
+                    group: page.kind.index(),
                 }
             })
             .collect();
@@ -390,7 +390,7 @@ struct AtlasApp {
     camera_placed: bool,
     canvas: Rect,
     kinds: KindSet,
-    kind_counts: [usize; KINDS.len()],
+    kind_counts: [usize; MAX_KINDS],
     show_index_links: bool,
     selected: Option<PageId>,
     hovered: Option<usize>,
@@ -435,7 +435,7 @@ impl AtlasApp {
             camera_placed: false,
             canvas: Rect::NOTHING,
             kinds: KindSet::ALL,
-            kind_counts: [0; KINDS.len()],
+            kind_counts: [0; MAX_KINDS],
             show_index_links: false,
             selected: None,
             hovered: None,
@@ -473,14 +473,15 @@ impl AtlasApp {
     }
 
     fn count_kinds(&mut self) {
-        self.kind_counts = [0; KINDS.len()];
+        self.kind_counts = [0; MAX_KINDS];
         for page in &self.vault.pages {
-            self.kind_counts[page.kind as usize] += 1;
+            self.kind_counts[page.kind.index()] += 1;
         }
     }
 
     fn apply_vault(&mut self, vault: Vault) {
         let selected_path = self.selected.map(|id| self.vault.page(id).rel_path.clone());
+        self.kinds = vault.kinds.carry(&self.vault.kinds, self.kinds);
         self.vault = vault;
         self.index = SearchIndex::new(&self.vault);
         self.selected = selected_path
@@ -707,15 +708,15 @@ impl AtlasApp {
     }
 
     fn kind_chips(&mut self, ui: &mut egui::Ui) {
-        for info in &KINDS {
-            let count = self.kind_counts[info.kind as usize];
+        for kind in self.vault.kinds.iter() {
+            let count = self.kind_counts[kind.index()];
             if count == 0 {
                 continue;
             }
-            let on = self.kinds.contains(info.kind);
-            if kind_chip(ui, info.kind, count, on).clicked() {
+            let on = self.kinds.contains(kind);
+            if kind_chip(ui, kind, self.vault.kinds.label(kind), count, on).clicked() {
                 let mut kinds = self.kinds;
-                kinds.toggle(info.kind);
+                kinds.toggle(kind);
                 self.set_kinds(kinds);
             }
         }
@@ -739,7 +740,7 @@ impl AtlasApp {
                     ui.label(weak(format!("{} links", stats.links)));
                     ui.label(weak("·".into()));
                     let unresolved_color = if stats.unresolved > 0 {
-                        kind_color(Kind::Missing)
+                        kind_color(Kind::MISSING)
                     } else {
                         TEXT_WEAK
                     };
@@ -761,7 +762,7 @@ impl AtlasApp {
                         ui.label(
                             egui::RichText::new(notice)
                                 .size(12.0)
-                                .color(kind_color(Kind::Missing)),
+                                .color(kind_color(Kind::MISSING)),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -821,7 +822,7 @@ impl AtlasApp {
         let page = self.vault.page(id);
 
         ui.horizontal_wrapped(|ui| {
-            kind_badge(ui, page.kind);
+            kind_badge(ui, page.kind, self.vault.kinds.label(page.kind));
             for tag in &page.tags {
                 tag_chip(ui, tag);
             }
@@ -894,11 +895,11 @@ impl AtlasApp {
                 });
         }
 
-        if page.kind == Kind::Missing {
+        if page.kind == Kind::MISSING {
             ui.add_space(14.0);
             ui.label(
                 egui::RichText::new("No file in the vault has this name. Pages below link to it.")
-                    .color(kind_color(Kind::Missing)),
+                    .color(kind_color(Kind::MISSING)),
             );
         } else {
             ui.add_space(16.0);
@@ -938,7 +939,7 @@ impl AtlasApp {
             .filter(|l| l.to == id)
             .map(|l| l.from)
             .collect();
-        if page.kind != Kind::Missing {
+        if page.kind != Kind::MISSING {
             ui.add_space(18.0);
             section_heading(ui, &format!("Links out  {}", outgoing.len()));
             navigate = navigate.or(self.link_list(ui, &outgoing));
@@ -1078,9 +1079,11 @@ impl AtlasApp {
                                         });
                                     }
                                     let active = row == self.search.cursor;
+                                    let page = self.vault.page(hit.page);
                                     let response = results::row(
                                         ui,
-                                        self.vault.page(hit.page),
+                                        page,
+                                        self.vault.kinds.label(page.kind),
                                         hit.line.as_ref(),
                                         &query,
                                         active,
@@ -1430,7 +1433,7 @@ impl AtlasApp {
         let meta = painter.layout_no_wrap(
             format!(
                 "{}  ·  {}  ·  {} links",
-                page.kind.name(),
+                self.vault.kinds.label(page.kind),
                 page.rel_path,
                 self.graph.neighbors[slot].len()
             ),
@@ -1584,7 +1587,7 @@ fn edge_tint(kind: Kind) -> Color32 {
 
 fn paint_kind_dot(painter: &egui::Painter, center: Pos2, radius: f32, kind: Kind, alpha: f32) {
     let color = kind_color(kind);
-    if kind == Kind::Missing {
+    if kind == Kind::MISSING {
         painter.circle(
             center,
             radius,
@@ -1651,11 +1654,13 @@ fn paint_logo(ui: &mut egui::Ui) {
         let b = points[(i + 1) % points.len()];
         painter.line_segment([a, b], Stroke::new(1.4, with_alpha(ACCENT, 0.7)));
     }
-    for (point, kind) in points
-        .iter()
-        .zip([Kind::Project, Kind::System, Kind::Principle])
-    {
-        painter.circle_filled(*point, 3.6, kind_color(kind));
+    let dots = [
+        Color32::from_rgb(0xF4, 0xA2, 0x59),
+        Color32::from_rgb(0x5C, 0xB8, 0xF5),
+        Color32::from_rgb(0x63, 0xD8, 0xA9),
+    ];
+    for (point, color) in points.iter().zip(dots) {
+        painter.circle_filled(*point, 3.6, color);
     }
 }
 
@@ -1667,12 +1672,12 @@ fn paint_search_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
     );
 }
 
-fn kind_chip(ui: &mut egui::Ui, kind: Kind, count: usize, on: bool) -> egui::Response {
+fn kind_chip(ui: &mut egui::Ui, kind: Kind, text: &str, count: usize, on: bool) -> egui::Response {
     let font = FontId::proportional(13.0);
     // Laid out uncoloured so the paint colour below, which dims a switched-off chip, applies.
     let label = ui
         .painter()
-        .layout_no_wrap(kind.label().to_string(), font, Color32::PLACEHOLDER);
+        .layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
     let number = ui.painter().layout_no_wrap(
         count.to_string(),
         FontId::proportional(12.0),
@@ -1680,7 +1685,7 @@ fn kind_chip(ui: &mut egui::Ui, kind: Kind, count: usize, on: bool) -> egui::Res
     );
     let size = vec2(26.0 + label.size().x + 7.0 + number.size().x + 12.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, kind.label()));
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, text));
     let color = kind_color(kind);
     let hovered = response.hovered();
     let (fill, stroke, text_alpha) = if on {
@@ -1779,13 +1784,11 @@ fn toggle_pill(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
         .on_hover_text("Links from index.md join every page to one hub; they are hidden by default")
 }
 
-fn kind_badge(ui: &mut egui::Ui, kind: Kind) {
+fn kind_badge(ui: &mut egui::Ui, kind: Kind, text: &str) {
     let color = kind_color(kind);
-    let galley = ui.painter().layout_no_wrap(
-        kind.name().to_uppercase(),
-        FontId::proportional(11.0),
-        color,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_uppercase(), FontId::proportional(11.0), color);
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::hover());
     ui.painter().rect(
         rect,

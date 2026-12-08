@@ -319,15 +319,7 @@ fn canvas_paints_no_kind_legend() {
     let harness = atlas(Path::new(FIXTURE), None);
     let texts = canvas_texts(&harness);
     assert!(texts.iter().any(|text| text == "alpha"), "{texts:?}");
-    for kind in [
-        "Projects",
-        "System",
-        "Decisions",
-        "Prefs",
-        "Meta",
-        "Other",
-        "Missing",
-    ] {
+    for kind in CHIPS {
         assert!(
             !texts.iter().any(|text| text == kind),
             "legend entry {kind} painted: {texts:?}"
@@ -442,20 +434,24 @@ fn escape_clears_query_then_selection() {
     assert!(!shows(&harness, "Alpha project"));
 }
 
+/// The fixture's kind chips: its top-level folders by name, then the fixed kinds that have a
+/// page. No page is Other, so it has no chip.
+const CHIPS: [&str; 7] = [
+    "archive",
+    "decisions",
+    "prefs",
+    "projects",
+    "system",
+    "Meta",
+    "Missing",
+];
+
 #[test]
 fn kind_chip_hides_and_restores_a_kind_in_graph_and_search() {
     let mut harness = atlas(Path::new(FIXTURE), None);
     assert_eq!(
         toggled(&harness, Role::CheckBox),
-        [
-            ("Projects".to_string(), true),
-            ("System".to_string(), true),
-            ("Decisions".to_string(), true),
-            ("Prefs".to_string(), true),
-            ("Meta".to_string(), true),
-            ("Other".to_string(), true),
-            ("Missing".to_string(), true),
-        ]
+        CHIPS.map(|chip| (chip.to_string(), true))
     );
     let all = [
         "archive/old",
@@ -470,7 +466,7 @@ fn kind_chip_hides_and_restores_a_kind_in_graph_and_search() {
     assert_eq!(graph_paths(harness.state()), all);
 
     harness
-        .get_by_role_and_label(Role::CheckBox, "System")
+        .get_by_role_and_label(Role::CheckBox, "system")
         .click();
     harness.run();
     assert_eq!(
@@ -494,7 +490,7 @@ fn kind_chip_hides_and_restores_a_kind_in_graph_and_search() {
     );
 
     harness
-        .get_by_role_and_label(Role::CheckBox, "System")
+        .get_by_role_and_label(Role::CheckBox, "system")
         .click();
     harness.run();
     assert_eq!(graph_paths(harness.state()), all);
@@ -1172,21 +1168,21 @@ fn switched_off_kind_chip_dims_its_text() {
     let chip = |harness: &Harness<'_, AtlasApp>, label: &str| {
         harness.get_by_role_and_label(Role::CheckBox, label).rect()
     };
-    let system = chip(&harness, "System");
-    assert_eq!(painted_color(&harness, "System", system), rgba(TEXT, 255));
+    let system = chip(&harness, "system");
+    assert_eq!(painted_color(&harness, "system", system), rgba(TEXT, 255));
     assert_eq!(painted_color(&harness, "2", system), rgba(TEXT_WEAK, 255));
 
     harness
-        .get_by_role_and_label(Role::CheckBox, "System")
+        .get_by_role_and_label(Role::CheckBox, "system")
         .click();
     harness.run();
 
-    let system = chip(&harness, "System");
-    assert_eq!(painted_color(&harness, "System", system), rgba(TEXT, 114));
+    let system = chip(&harness, "system");
+    assert_eq!(painted_color(&harness, "system", system), rgba(TEXT, 114));
     assert_eq!(painted_color(&harness, "2", system), rgba(TEXT_WEAK, 114));
-    let projects = chip(&harness, "Projects");
+    let projects = chip(&harness, "projects");
     assert_eq!(
-        painted_color(&harness, "Projects", projects),
+        painted_color(&harness, "projects", projects),
         rgba(TEXT, 255)
     );
 }
@@ -1396,6 +1392,33 @@ fn enter_during_reload_does_not_open_a_different_page() {
 }
 
 #[test]
+fn a_hidden_chip_stays_hidden_when_a_reload_adds_a_folder() {
+    let dir = vault_copy("reload-kinds");
+    let mut harness = atlas(&dir, None);
+    harness
+        .get_by_role_and_label(Role::CheckBox, "system")
+        .click();
+    harness.run();
+
+    // `aaa` sorts first, so every other folder moves one place down the kind table.
+    fs::create_dir(dir.join("aaa")).expect("create aaa");
+    fs::write(dir.join("aaa/new.md"), "").expect("write new");
+    let (tx, rx) = std::sync::mpsc::channel();
+    harness.state_mut().reloads = Some(rx);
+    tx.send(Vault::load(&dir).expect("vault loads"))
+        .expect("queue a reload");
+    harness.run();
+
+    let chips = toggled(&harness, Role::CheckBox);
+    assert!(chips.contains(&("system".to_string(), false)), "{chips:?}");
+    assert!(chips.contains(&("aaa".to_string(), true)), "{chips:?}");
+    assert!(chips.contains(&("archive".to_string(), true)), "{chips:?}");
+    assert!(!graph_paths(harness.state()).contains(&"system/gamma".to_string()));
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
 fn live_reload_picks_up_edits_without_restart_and_keeps_positions() {
     let dir = vault_copy("reload");
     let mut harness = atlas(&dir, None);
@@ -1568,22 +1591,14 @@ fn every_idle_state_stops_repainting() {
         }),
         ("after a kind chip off and on", false, |h| {
             let chip = h
-                .get_by_role_and_label(Role::CheckBox, "System")
+                .get_by_role_and_label(Role::CheckBox, "system")
                 .rect()
                 .center();
             click_at(h, chip);
             click_at(h, chip);
         }),
         ("with every kind chip off", false, |h| {
-            for label in [
-                "Projects",
-                "System",
-                "Decisions",
-                "Prefs",
-                "Meta",
-                "Other",
-                "Missing",
-            ] {
+            for label in CHIPS {
                 let chip = h
                     .get_by_role_and_label(Role::CheckBox, label)
                     .rect()
@@ -1616,7 +1631,7 @@ fn every_idle_state_stops_repainting() {
         }),
         ("with the pointer resting over a kind chip", false, |h| {
             let chip = h
-                .get_by_role_and_label(Role::CheckBox, "System")
+                .get_by_role_and_label(Role::CheckBox, "system")
                 .rect()
                 .center();
             frame(h, vec![Event::PointerMoved(chip)]);

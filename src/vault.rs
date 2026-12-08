@@ -1,7 +1,8 @@
 //! A vault as data: pages, the links between them, and ghost pages for links that
 //! point nowhere. The UI and the CLI both read this.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::ops::Range;
@@ -19,69 +20,112 @@ impl PageId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Kind {
-    Project,
-    System,
-    Decision,
-    Pref,
-    Principle,
-    Meta,
-    Other,
-    Missing,
-}
+/// Top-level folders that get a kind of their own. With Meta, Other and Missing they fill the
+/// 16 bits of a `KindSet`.
+const FOLDER_KINDS: usize = 13;
 
-pub struct KindInfo {
-    pub kind: Kind,
-    /// Plural, for the filter chips.
-    pub label: &'static str,
-    /// Singular, for a badge next to one page.
-    pub name: &'static str,
-    /// Top-level folder that holds this kind. `None` for kinds not tied to one folder.
-    pub folder: Option<&'static str>,
-    pub color: [u8; 3],
-}
+/// How many kinds a vault can have.
+pub const MAX_KINDS: usize = FOLDER_KINDS + 3;
 
-/// The one table of kinds. Order matches the `Kind` discriminants; the UI and the filters
-/// both read it.
+/// By kind: the folder colours, which folders take in name order, then Meta, Other and Missing.
+/// The first five land on the example vault's five folders.
 #[rustfmt::skip]
-pub const KINDS: [KindInfo; 8] = [
-    KindInfo { kind: Kind::Project, label: "Projects",   name: "Project",   folder: Some("projects"), color: [0xF4, 0xA2, 0x59] },
-    KindInfo { kind: Kind::System, label: "System",     name: "System",    folder: Some("system"), color: [0x5C, 0xB8, 0xF5] },
-    KindInfo { kind: Kind::Decision, label: "Decisions",  name: "Decision",  folder: Some("decisions"), color: [0xB3, 0x8B, 0xF7] },
-    KindInfo { kind: Kind::Pref, label: "Prefs",      name: "Pref",      folder: Some("prefs"), color: [0xF3, 0x7F, 0xB0] },
-    KindInfo { kind: Kind::Principle, label: "Principles", name: "Principle", folder: Some("principles"), color: [0x63, 0xD8, 0xA9] },
-    KindInfo { kind: Kind::Meta, label: "Meta",       name: "Meta",      folder: None, color: [0xEE, 0xE6, 0xCF] },
-    KindInfo { kind: Kind::Other, label: "Other",      name: "Other",     folder: None, color: [0x8F, 0x9A, 0xB0] },
-    KindInfo { kind: Kind::Missing, label: "Missing",    name: "Missing",   folder: None, color: [0xF0, 0x5D, 0x5E] },
+const COLORS: [[u8; 3]; MAX_KINDS] = [
+    [0xB3, 0x8B, 0xF7], [0xF3, 0x7F, 0xB0], [0x63, 0xD8, 0xA9], [0xF4, 0xA2, 0x59],
+    [0x5C, 0xB8, 0xF5], [0xE6, 0xD0, 0x5C], [0x4E, 0xCD, 0xD8], [0xA9, 0xD8, 0x6E],
+    [0x8E, 0x95, 0xF4], [0xE0, 0x8B, 0xE4], [0xF7, 0xC5, 0x9F], [0xA6, 0xD4, 0xFA],
+    [0xC9, 0xB5, 0xFA],
+    [0xEE, 0xE6, 0xCF], [0x8F, 0x9A, 0xB0], [0xF0, 0x5D, 0x5E],
 ];
 
+/// What a page is: one of the vault's top-level folders, or Meta, Other or Missing. A folder
+/// kind is an index into its vault's `Kinds`, so it names a folder only next to that vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Kind(u8);
+
 impl Kind {
-    pub fn info(self) -> &'static KindInfo {
-        &KINDS[self as usize]
-    }
+    /// A file at the top level of the vault.
+    pub const META: Kind = Kind(FOLDER_KINDS as u8);
+    /// A page in a folder that has no kind of its own.
+    pub const OTHER: Kind = Kind(FOLDER_KINDS as u8 + 1);
+    /// A ghost for a link that points at no file.
+    pub const MISSING: Kind = Kind(FOLDER_KINDS as u8 + 2);
 
-    pub fn label(self) -> &'static str {
-        self.info().label
-    }
-
-    pub fn name(self) -> &'static str {
-        self.info().name
+    pub fn index(self) -> usize {
+        self.0 as usize
     }
 
     pub fn color(self) -> [u8; 3] {
-        self.info().color
+        COLORS[self.index()]
+    }
+}
+
+/// The kinds of one vault: one for each top-level folder that holds pages, in name order,
+/// then Meta, Other and Missing. When there are more than `FOLDER_KINDS` folders, those with
+/// the most pages keep a kind and the rest are Other.
+#[derive(Clone, Debug)]
+pub struct Kinds {
+    folders: Vec<String>,
+}
+
+impl Kinds {
+    fn new<'a>(rel_paths: impl Iterator<Item = &'a str>) -> Kinds {
+        let mut pages: BTreeMap<&str, usize> = BTreeMap::new();
+        for (folder, _) in rel_paths.filter_map(|rel_path| rel_path.split_once('/')) {
+            *pages.entry(folder).or_default() += 1;
+        }
+        let mut folders: Vec<(&str, usize)> = pages.into_iter().collect();
+        // Stable, so of two folders with as many pages the one first by name stays.
+        folders.sort_by_key(|&(_, count)| Reverse(count));
+        folders.truncate(FOLDER_KINDS);
+        let mut folders: Vec<String> = folders.into_iter().map(|(name, _)| name.into()).collect();
+        folders.sort();
+        Kinds { folders }
     }
 
-    /// Top-level files are `Meta`; a known folder maps through `KINDS`; any other folder is `Other`.
-    fn from_rel_path(rel_path: &str) -> Kind {
+    fn of(&self, rel_path: &str) -> Kind {
         match rel_path.split_once('/') {
-            None => Kind::Meta,
-            Some((folder, _)) => KINDS
-                .iter()
-                .find(|info| info.folder == Some(folder))
-                .map_or(Kind::Other, |info| info.kind),
+            None => Kind::META,
+            Some((folder, _)) => self.folder(folder).unwrap_or(Kind::OTHER),
         }
+    }
+
+    fn folder(&self, name: &str) -> Option<Kind> {
+        let index = self.folders.iter().position(|folder| folder == name)?;
+        Some(Kind(index as u8))
+    }
+
+    /// Every kind this vault can have, in the order the filter chips show them.
+    pub fn iter(&self) -> impl Iterator<Item = Kind> + use<> {
+        (0..self.folders.len() as u8)
+            .map(Kind)
+            .chain([Kind::META, Kind::OTHER, Kind::MISSING])
+    }
+
+    /// The folder name, or the name of a fixed kind.
+    pub fn label(&self, kind: Kind) -> &str {
+        match kind {
+            Kind::META => "Meta",
+            Kind::OTHER => "Other",
+            Kind::MISSING => "Missing",
+            Kind(index) => &self.folders[index as usize],
+        }
+    }
+
+    /// `shown`, a set of `old`'s kinds, as a set of these kinds. A folder keeps its place in
+    /// or out of the set by its name; a folder that `old` does not have is shown.
+    pub fn carry(&self, old: &Kinds, shown: KindSet) -> KindSet {
+        let mut carried = KindSet::ALL;
+        for kind in self.iter() {
+            let before = match self.folders.get(kind.index()) {
+                Some(name) => old.folder(name),
+                None => Some(kind),
+            };
+            if before.is_some_and(|before| !shown.contains(before)) {
+                carried.toggle(kind);
+            }
+        }
+        carried
     }
 }
 
@@ -90,18 +134,18 @@ impl Kind {
 pub struct KindSet(u16);
 
 impl KindSet {
-    pub const ALL: KindSet = KindSet((1 << KINDS.len()) - 1);
+    pub const ALL: KindSet = KindSet(u16::MAX);
 
     pub fn only(kind: Kind) -> KindSet {
-        KindSet(1 << kind as u16)
+        KindSet(1 << kind.0)
     }
 
     pub fn contains(self, kind: Kind) -> bool {
-        self.0 & (1 << kind as u16) != 0
+        self.0 & (1 << kind.0) != 0
     }
 
     pub fn toggle(&mut self, kind: Kind) {
-        self.0 ^= 1 << kind as u16;
+        self.0 ^= 1 << kind.0;
     }
 
     pub fn is_all(self) -> bool {
@@ -161,6 +205,7 @@ pub struct Vault {
     /// Real pages sorted by `rel_path`, then Missing ghosts in discovery order.
     pub pages: Vec<Page>,
     pub links: Vec<Link>,
+    pub kinds: Kinds,
     resolver: Resolver,
 }
 
@@ -170,6 +215,7 @@ impl Vault {
         collect_markdown(root, root, &mut files)?;
         files.sort();
 
+        let kinds = Kinds::new(files.iter().map(|(rel_path, _)| rel_path.as_str()));
         let mut pages = Vec::with_capacity(files.len());
         for (rel_path, path) in files {
             let bytes = match fs::read(&path) {
@@ -179,7 +225,13 @@ impl Vault {
                 Err(err) => return Err(err),
             };
             let id = PageId(pages.len() as u32);
-            pages.push(parse_page(id, rel_path, &String::from_utf8_lossy(&bytes)));
+            let kind = kinds.of(&rel_path);
+            pages.push(parse_page(
+                id,
+                rel_path,
+                kind,
+                &String::from_utf8_lossy(&bytes),
+            ));
         }
 
         let mut resolver = Resolver::new(&pages);
@@ -216,6 +268,7 @@ impl Vault {
             root: root.to_path_buf(),
             pages,
             links,
+            kinds,
             resolver,
         })
     }
@@ -246,11 +299,11 @@ impl Vault {
                 }
                 LinkOrigin::Index => stats.index_links += 1,
             }
-            if self.page(link.to).kind == Kind::Missing {
+            if self.page(link.to).kind == Kind::MISSING {
                 stats.unresolved += 1;
             }
         }
-        for page in self.pages.iter().filter(|page| page.kind != Kind::Missing) {
+        for page in self.pages.iter().filter(|page| page.kind != Kind::MISSING) {
             stats.pages += 1;
             if !has_body_link[page.id.index()] {
                 stats.orphans += 1;
@@ -263,7 +316,7 @@ impl Vault {
     pub fn unresolved(&self) -> impl Iterator<Item = (&Page, &str)> {
         self.links
             .iter()
-            .filter(|link| self.page(link.to).kind == Kind::Missing)
+            .filter(|link| self.page(link.to).kind == Kind::MISSING)
             .map(|link| (self.page(link.from), self.page(link.to).rel_path.as_str()))
     }
 }
@@ -327,13 +380,13 @@ fn collect_markdown(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -
     Ok(())
 }
 
-fn parse_page(id: PageId, rel_path: String, text: &str) -> Page {
+fn parse_page(id: PageId, rel_path: String, kind: Kind, text: &str) -> Page {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let (frontmatter, body) = split_frontmatter(text);
     let slug = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string();
     let mut page = Page {
         id,
-        kind: Kind::from_rel_path(&rel_path),
+        kind,
         title: String::new(),
         slug,
         rel_path,
@@ -575,7 +628,7 @@ fn ghost_page(id: PageId, target: &str) -> Page {
         rel_path: target.to_string(),
         slug: target.rsplit('/').next().unwrap_or(target).to_string(),
         title: target.to_string(),
-        kind: Kind::Missing,
+        kind: Kind::MISSING,
         tags: Vec::new(),
         aliases: Vec::new(),
         updated: None,

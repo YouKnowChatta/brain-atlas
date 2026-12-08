@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use brain_atlas::vault::{Kind, LinkOrigin, Stats, Vault, plain_line};
+use brain_atlas::vault::{Kind, KindSet, LinkOrigin, Stats, Vault, plain_line};
 
 fn fixture() -> Vault {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault");
@@ -69,7 +69,7 @@ fn stats_count_pages_links_and_orphans() {
 fn broken_links_become_missing_ghost_pages() {
     let vault = fixture();
     let ghost = vault.page_by_path("nowhere").expect("ghost page exists");
-    assert_eq!(ghost.kind, Kind::Missing);
+    assert_eq!(ghost.kind, Kind::MISSING);
     assert_eq!(ghost.title, "nowhere");
     let unresolved: Vec<(String, String)> = vault
         .unresolved()
@@ -184,7 +184,7 @@ fn frontmatter_fields_are_parsed() {
     let alpha = vault.page_by_path("projects/alpha").unwrap();
     assert_eq!(alpha.slug, "alpha");
     assert_eq!(alpha.title, "Alpha project");
-    assert_eq!(alpha.kind, Kind::Project);
+    assert_eq!(vault.kinds.label(alpha.kind), "projects");
     assert_eq!(alpha.tags, vec!["repos", "workflow"]);
     assert_eq!(alpha.aliases, vec!["first-letter", "the-alpha"]);
     assert_eq!(alpha.updated.as_deref(), Some("2026-11-01"));
@@ -199,20 +199,140 @@ fn page_without_heading_takes_slug_as_title() {
     let vault = fixture();
     let beta = vault.page_by_path("prefs/beta").unwrap();
     assert_eq!(beta.title, "beta");
-    assert_eq!(beta.kind, Kind::Pref);
+    assert_eq!(vault.kinds.label(beta.kind), "prefs");
     assert!(beta.tags.is_empty());
     assert_eq!(beta.updated, None);
 }
 
 #[test]
-fn kind_comes_from_the_folder() {
+fn kind_comes_from_the_top_level_folder() {
     let vault = fixture();
-    let kind_of = |path: &str| vault.page_by_path(path).unwrap().kind;
-    assert_eq!(kind_of("index"), Kind::Meta);
-    assert_eq!(kind_of("system/gamma"), Kind::System);
-    assert_eq!(kind_of("decisions/delta"), Kind::Decision);
+    let label = |path: &str| vault.kinds.label(vault.page_by_path(path).unwrap().kind);
+    assert_eq!(vault.page_by_path("index").unwrap().kind, Kind::META);
+    assert_eq!(label("index"), "Meta");
+    assert_eq!(label("system/gamma"), "system");
+    assert_eq!(label("decisions/delta"), "decisions");
     // Frontmatter says `type: system`; the folder wins.
-    assert_eq!(kind_of("archive/old"), Kind::Other);
+    assert_eq!(label("archive/old"), "archive");
+    assert_eq!(label("nowhere"), "Missing");
+}
+
+fn labels(vault: &Vault) -> Vec<&str> {
+    vault
+        .kinds
+        .iter()
+        .map(|kind| vault.kinds.label(kind))
+        .collect()
+}
+
+#[test]
+fn kinds_are_the_folders_in_name_order_then_the_fixed_three() {
+    assert_eq!(
+        labels(&fixture()),
+        [
+            "archive",
+            "decisions",
+            "prefs",
+            "projects",
+            "system",
+            "Meta",
+            "Other",
+            "Missing"
+        ]
+    );
+}
+
+fn color_of(vault: &Vault, path: &str) -> [u8; 3] {
+    vault.page_by_path(path).unwrap().kind.color()
+}
+
+#[test]
+fn folders_take_the_palette_in_name_order() {
+    let dir = temp_dir("palette");
+    for folder in ["zoo", "Attic", "mid"] {
+        fs::create_dir(dir.join(folder)).unwrap();
+        fs::write(dir.join(folder).join("page.md"), "").unwrap();
+    }
+    let vault = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    // Byte order puts capitals first: Attic, mid, zoo.
+    assert_eq!(color_of(&vault, "Attic/page"), [0xB3, 0x8B, 0xF7]);
+    assert_eq!(color_of(&vault, "mid/page"), [0xF3, 0x7F, 0xB0]);
+    assert_eq!(color_of(&vault, "zoo/page"), [0x63, 0xD8, 0xA9]);
+}
+
+#[test]
+fn the_example_vault_keeps_its_five_colours() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/vault");
+    let vault = Vault::load(&root).expect("example vault loads");
+    assert_eq!(color_of(&vault, "projects/printer"), [0xF4, 0xA2, 0x59]);
+    assert_eq!(color_of(&vault, "system/atlas"), [0x5C, 0xB8, 0xF5]);
+    assert_eq!(
+        color_of(&vault, "decisions/internal-ca"),
+        [0xB3, 0x8B, 0xF7]
+    );
+    assert_eq!(color_of(&vault, "prefs/editor"), [0xF3, 0x7F, 0xB0]);
+    assert_eq!(
+        color_of(&vault, "principles/local-first"),
+        [0x63, 0xD8, 0xA9]
+    );
+    assert_eq!(color_of(&vault, "index"), [0xEE, 0xE6, 0xCF]);
+    assert_eq!(color_of(&vault, "doorbell"), [0xF0, 0x5D, 0x5E]);
+}
+
+#[test]
+fn only_the_thirteen_fullest_folders_get_a_kind() {
+    let dir = temp_dir("many-folders");
+    // f05 has one page and the rest two. Of the fourteen tied at two, f15 sorts last.
+    for n in 1..=15 {
+        let folder = dir.join(format!("f{n:02}"));
+        fs::create_dir(&folder).unwrap();
+        let pages = if n == 5 { 1 } else { 2 };
+        for page in 0..pages {
+            fs::write(folder.join(format!("p{page}.md")), "").unwrap();
+        }
+    }
+    let vault = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        labels(&vault),
+        [
+            "f01", "f02", "f03", "f04", "f06", "f07", "f08", "f09", "f10", "f11", "f12", "f13",
+            "f14", "Meta", "Other", "Missing"
+        ]
+    );
+    assert_eq!(vault.page_by_path("f05/p0").unwrap().kind, Kind::OTHER);
+    assert_eq!(vault.page_by_path("f15/p1").unwrap().kind, Kind::OTHER);
+}
+
+#[test]
+fn hidden_kinds_carry_over_to_a_reload_by_folder_name() {
+    let before = fixture();
+    let dir = temp_dir("carry");
+    for (path, text) in [
+        ("aaa/new.md", ""),
+        ("system/gamma.md", ""),
+        ("projects/alpha.md", "[[nowhere]]"),
+    ] {
+        let file = dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let after = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    let kind = |vault: &Vault, path: &str| vault.page_by_path(path).unwrap().kind;
+    let mut shown = KindSet::ALL;
+    shown.toggle(kind(&before, "system/gamma"));
+    shown.toggle(kind(&before, "nowhere"));
+
+    let carried = after.kinds.carry(&before.kinds, shown);
+    assert!(!carried.contains(kind(&after, "system/gamma")));
+    assert!(!carried.contains(kind(&after, "nowhere")));
+    assert!(carried.contains(kind(&after, "aaa/new")));
+    assert!(carried.contains(kind(&after, "projects/alpha")));
 }
 
 #[test]

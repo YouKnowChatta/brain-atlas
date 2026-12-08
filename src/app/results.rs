@@ -32,6 +32,7 @@ pub(super) fn row_height(ctx: &egui::Context) -> f32 {
 pub(super) fn row(
     ui: &mut egui::Ui,
     page: &Page,
+    kind: &str,
     line: Option<&MatchedLine>,
     query: &Query,
     active: bool,
@@ -69,11 +70,7 @@ pub(super) fn row(
         );
     }
     let color = kind_color(page.kind);
-    let badge = painter.layout_no_wrap(
-        page.kind.name().to_uppercase(),
-        FontId::proportional(10.0),
-        color,
-    );
+    let badge = painter.layout_no_wrap(kind.to_uppercase(), FontId::proportional(10.0), color);
     let badge_rect =
         Rect::from_min_size(rect.min + vec2(14.0, 10.0), badge.size() + vec2(10.0, 4.0));
     painter.rect(

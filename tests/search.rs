@@ -42,11 +42,15 @@ fn tokens_are_anded_and_case_insensitive() {
     );
 }
 
+fn system(vault: &Vault) -> Kind {
+    vault.page_by_path("system/gamma").unwrap().kind
+}
+
 #[test]
 fn kind_filter_limits_hits() {
     let vault = fixture();
     assert_eq!(
-        hit_paths(&vault, "tailscale", KindSet::only(Kind::System)),
+        hit_paths(&vault, "tailscale", KindSet::only(system(&vault))),
         ["system/gamma"]
     );
 }
@@ -56,7 +60,7 @@ fn empty_query_with_kind_filter_lists_that_kind_by_title() {
     let vault = fixture();
     // Titles "Epsilon" and "Gamma network", in that order.
     assert_eq!(
-        hit_paths(&vault, "", KindSet::only(Kind::System)),
+        hit_paths(&vault, "", KindSet::only(system(&vault))),
         ["system/epsilon", "system/gamma"]
     );
     assert!(hit_paths(&vault, "  ", KindSet::ALL).is_empty());
