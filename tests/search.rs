@@ -1,3 +1,8 @@
+#![expect(
+    clippy::single_range_in_vec_init,
+    reason = "a line with one match holds a list of one range"
+)]
+
 use std::ops::Range;
 use std::path::PathBuf;
 

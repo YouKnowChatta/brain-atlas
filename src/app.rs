@@ -48,7 +48,7 @@ const RELOAD_POLL: Duration = Duration::from_secs(2);
 
 /// What the window opens on.
 pub enum Start {
-    Atlas(Vault),
+    Atlas(Box<Vault>),
     /// The saved folder: the atlas when it still reads as a vault, else the setup screen
     /// saying why not.
     Saved(PathBuf),
@@ -536,13 +536,11 @@ impl AtlasApp {
             self.set_kinds(kinds);
         }
         self.selected = Some(page);
-        if fly {
-            if let Some(target) = self.neighbourhood_view(page) {
-                if self.screenshot.is_some() {
-                    self.camera.view = target;
-                } else {
-                    self.camera.fly_to(target, now);
-                }
+        if fly && let Some(target) = self.neighbourhood_view(page) {
+            if self.screenshot.is_some() {
+                self.camera.view = target;
+            } else {
+                self.camera.fly_to(target, now);
             }
         }
     }
@@ -1306,13 +1304,13 @@ impl AtlasApp {
             }
         }
 
-        for slot in 0..n {
-            if !view.contains(screen[slot]) {
+        for (slot, &center) in screen.iter().enumerate() {
+            if !view.contains(center) {
                 continue;
             }
             let kind = self.vault.page(graph.nodes[slot]).kind;
             let r = graph.radius[slot] * scale;
-            paint_kind_dot(painter, screen[slot], r, kind, node_alpha(slot));
+            paint_kind_dot(painter, center, r, kind, node_alpha(slot));
         }
         if let Some(slot) = selected_slot {
             let r = graph.radius[slot] * scale;

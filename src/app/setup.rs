@@ -27,7 +27,7 @@ pub(super) struct Root {
 
 enum Screen {
     Setup(SetupScreen),
-    Atlas(AtlasApp),
+    Atlas(Box<AtlasApp>),
 }
 
 impl Root {
@@ -46,11 +46,19 @@ impl Root {
             Screen::Setup(SetupScreen::new(path, error, screenshot))
         };
         let screen = match start {
-            Start::Atlas(vault) => {
-                Screen::Atlas(AtlasApp::new(ctx, vault, options, outcome.clone()))
-            }
+            Start::Atlas(vault) => Screen::Atlas(Box::new(AtlasApp::new(
+                ctx,
+                *vault,
+                options,
+                outcome.clone(),
+            ))),
             Start::Saved(path) => match open_vault(&path) {
-                Ok(vault) => Screen::Atlas(AtlasApp::new(ctx, vault, options, outcome.clone())),
+                Ok(vault) => Screen::Atlas(Box::new(AtlasApp::new(
+                    ctx,
+                    vault,
+                    options,
+                    outcome.clone(),
+                ))),
                 Err(error) => setup(Some(&path), Some(error), options),
             },
             Start::Setup { error } => setup(None, error, options),
@@ -66,7 +74,7 @@ impl eframe::App for Root {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let next = match &mut self.screen {
             Screen::Atlas(atlas) => {
-                eframe::App::ui(atlas, ui, frame);
+                eframe::App::ui(atlas.as_mut(), ui, frame);
                 atlas
                     .change_vault
                     .then(|| Screen::Setup(SetupScreen::new(Some(&atlas.vault.root), None, None)))
@@ -80,7 +88,7 @@ impl eframe::App for Root {
                         if let Some(file) = &self.settings_file {
                             atlas.notice = settings::write_saved(file, &path).err();
                         }
-                        Some(Screen::Atlas(atlas))
+                        Some(Screen::Atlas(Box::new(atlas)))
                     }
                     Some((Err(error), _)) => {
                         setup.error = Some(error);

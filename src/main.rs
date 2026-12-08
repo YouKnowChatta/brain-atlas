@@ -102,7 +102,7 @@ fn main() -> ExitCode {
 
     let start = match choice {
         VaultChoice::Given(path) => match load_vault(&path) {
-            Ok(vault) => Start::Atlas(vault),
+            Ok(vault) => Start::Atlas(Box::new(vault)),
             Err(code) => return code,
         },
         VaultChoice::Saved(path) => Start::Saved(path),

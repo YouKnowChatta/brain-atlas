@@ -192,7 +192,7 @@ fn saved_folder_that_is_gone_opens_setup_saying_why() {
 fn clicking_the_status_bar_path_returns_to_setup_with_the_path_filled_in() {
     let dir = temp_dir("change");
     let vault = Vault::load(Path::new(FIXTURE)).expect("vault loads");
-    let mut harness = root(Start::Atlas(vault), &dir.join("vault.txt"));
+    let mut harness = root(Start::Atlas(Box::new(vault)), &dir.join("vault.txt"));
     assert!(atlas_root(&harness).is_some());
 
     harness
