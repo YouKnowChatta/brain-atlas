@@ -173,6 +173,71 @@ fn dropped_folder_opens_the_atlas() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn page_count(harness: &Harness<'_, Root>) -> usize {
+    match &harness.state().screen {
+        Screen::Atlas(atlas) => atlas.vault.stats().pages,
+        Screen::Setup(_) => 0,
+    }
+}
+
+#[test]
+fn example_button_opens_the_example_next_to_the_settings_and_does_not_remember_it() {
+    let dir = temp_dir("example");
+    let settings_file = dir.join("settings").join("vault.txt");
+    let mut harness = root(Start::Setup { error: None }, &settings_file);
+
+    harness.get_by_label("Try the example vault").click();
+    harness.run();
+
+    let example = dir.join("settings").join("example");
+    assert_eq!(atlas_root(&harness), Some(example.clone()));
+    assert_eq!(page_count(&harness), 50);
+    assert!(!settings_file.exists());
+
+    // Back on the setup screen, the example opens again as it was built.
+    fs::write(example.join("index.md"), "edited").unwrap();
+    fs::write(example.join("stray.md"), "added").unwrap();
+    harness
+        .query_all_by_role(Role::Label)
+        .find(|node| node.value().is_some_and(|value| value.ends_with("example")))
+        .expect("status bar shows the example path")
+        .click();
+    harness.run();
+    harness.get_by_label("Try the example vault").click();
+    harness.run();
+
+    assert_eq!(page_count(&harness), 50);
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/vault/index.md");
+    assert_eq!(
+        fs::read(example.join("index.md")).unwrap(),
+        fs::read(repository).unwrap()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_a_settings_folder_the_example_goes_in_the_temp_folder() {
+    let mut harness = Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        .with_max_steps(400)
+        .build_eframe(|cc| {
+            Root::new(
+                &cc.egui_ctx,
+                Start::Setup { error: None },
+                StartOptions::default(),
+                Arc::default(),
+                None,
+            )
+        });
+
+    harness.get_by_label("Try the example vault").click();
+    harness.run();
+
+    let example = std::env::temp_dir().join("brain-atlas").join("example");
+    assert_eq!(atlas_root(&harness), Some(example));
+    assert_eq!(page_count(&harness), 50);
+}
+
 #[test]
 fn saved_folder_that_is_gone_opens_setup_saying_why() {
     let dir = temp_dir("saved-gone");

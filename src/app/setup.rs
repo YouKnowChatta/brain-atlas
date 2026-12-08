@@ -15,8 +15,8 @@ use super::{
     ACCENT, AtlasApp, BORDER, PANEL, Screenshot, ShotOutcome, Start, StartOptions, TEXT, TEXT_WEAK,
     apply_theme, display_path, kind_color, paint_backdrop, paint_logo,
 };
-use crate::settings;
 use crate::vault::{Kind, Vault};
+use crate::{example, settings};
 
 pub(super) struct Root {
     /// Where a folder chosen on the setup screen is remembered. `None` when there is no
@@ -80,17 +80,11 @@ impl eframe::App for Root {
                     .then(|| Screen::Setup(SetupScreen::new(Some(&atlas.vault.root), None, None)))
             }
             Screen::Setup(setup) => {
-                let chosen = setup.ui(ui, self.settings_file.as_deref());
-                match chosen.map(|path| (open_vault(&path), path)) {
-                    Some((Ok(vault), path)) => {
-                        let mut atlas =
-                            AtlasApp::new(ui.ctx(), vault, StartOptions::default(), Arc::default());
-                        if let Some(file) = &self.settings_file {
-                            atlas.notice = settings::write_saved(file, &path).err();
-                        }
-                        Some(Screen::Atlas(Box::new(atlas)))
-                    }
-                    Some((Err(error), _)) => {
+                let settings_file = self.settings_file.as_deref();
+                let chosen = setup.ui(ui, settings_file);
+                match chosen.map(|choice| open_choice(ui.ctx(), choice, settings_file)) {
+                    Some(Ok(atlas)) => Some(Screen::Atlas(Box::new(atlas))),
+                    Some(Err(error)) => {
                         setup.error = Some(error);
                         None
                     }
@@ -101,6 +95,41 @@ impl eframe::App for Root {
         if let Some(next) = next {
             self.screen = next;
             ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// What the setup screen asks to open.
+enum Choice {
+    /// A folder dropped or typed, which is remembered once it opens.
+    Folder(PathBuf),
+    /// The built-in example vault, which is not.
+    Example,
+}
+
+/// The atlas for `choice`, or one line saying why it cannot open.
+fn open_choice(
+    ctx: &egui::Context,
+    choice: Choice,
+    settings_file: Option<&Path>,
+) -> Result<AtlasApp, String> {
+    let atlas = |vault| AtlasApp::new(ctx, vault, StartOptions::default(), Arc::default());
+    match choice {
+        Choice::Folder(path) => {
+            let mut atlas = atlas(open_vault(&path)?);
+            if let Some(file) = settings_file {
+                atlas.notice = settings::write_saved(file, &path).err();
+            }
+            Ok(atlas)
+        }
+        Choice::Example => {
+            let dir = match settings_file {
+                Some(file) => file.with_file_name("example"),
+                None => std::env::temp_dir().join("brain-atlas").join("example"),
+            };
+            example::write(&dir)
+                .map_err(|err| format!("cannot write the example to {}: {err}", dir.display()))?;
+            Ok(atlas(open_vault(&dir)?))
         }
     }
 }
@@ -140,8 +169,9 @@ impl SetupScreen {
         }
     }
 
-    /// Returns a folder to open once one is dropped, or typed and confirmed.
-    fn ui(&mut self, ui: &mut egui::Ui, settings_file: Option<&Path>) -> Option<PathBuf> {
+    /// Returns what to open once a folder is dropped, or typed and confirmed, or the example
+    /// is asked for.
+    fn ui(&mut self, ui: &mut egui::Ui, settings_file: Option<&Path>) -> Option<Choice> {
         let ctx = ui.ctx().clone();
         let (hovering, dropped) = ctx.input(|i| {
             let dropped = i
@@ -151,7 +181,7 @@ impl SetupScreen {
                 .map(|file| file.path().to_path_buf());
             (!i.raw.hovered_files.is_empty(), dropped)
         });
-        let mut chosen = dropped;
+        let mut chosen = dropped.map(Choice::Folder);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let screen = ui.max_rect();
             paint_backdrop(ui.painter(), screen);
@@ -174,7 +204,7 @@ impl SetupScreen {
                     let typed = self.path.trim().trim_matches('"');
                     if !typed.is_empty() {
                         let typed = PathBuf::from(typed);
-                        chosen = Some(std::path::absolute(&typed).unwrap_or(typed));
+                        chosen = Some(Choice::Folder(std::path::absolute(&typed).unwrap_or(typed)));
                     }
                 }
                 if let Some(error) = &self.error {
@@ -193,6 +223,10 @@ impl SetupScreen {
                     }
                 };
                 ui.label(RichText::new(remembered).size(12.0).color(TEXT_WEAK));
+                ui.add_space(22.0);
+                if ui.button("Try the example vault").clicked() {
+                    chosen = Some(Choice::Example);
+                }
             });
         });
         if let Some(shot) = &mut self.screenshot {

@@ -1,4 +1,5 @@
 pub mod app;
+pub mod example;
 pub mod history;
 pub mod layout;
 pub mod placement;
