@@ -29,6 +29,8 @@ mod setup;
 
 use overlay::{Overlay, Stop};
 use setup::Root;
+#[cfg(test)]
+use tests::launch;
 
 const CANVAS: Color32 = Color32::from_rgb(0x0A, 0x0D, 0x13);
 const CANVAS_GLOW: Color32 = Color32::from_rgb(0x13, 0x19, 0x26);
@@ -614,6 +616,11 @@ impl AtlasApp {
         if !text_focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Questionmark)) {
             self.overlay = Some(Overlay::Keys);
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter))
+            && let Some(file) = self.selected.and_then(|page| self.vault.file(page))
+        {
+            self.notice = open_file(&file).err();
+        }
 
         if ctrl_k || slash {
             self.focus_search = true;
@@ -867,12 +874,23 @@ impl AtlasApp {
                 .color(TEXT),
         );
         ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(&page.rel_path)
-                .monospace()
-                .size(12.0)
-                .color(TEXT_WEAK),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(&page.rel_path)
+                    .monospace()
+                    .size(12.0)
+                    .color(TEXT_WEAK),
+            );
+            if page.kind != Kind::MISSING
+                && ui
+                    .small_button("Open file")
+                    .on_hover_text("Ctrl Enter")
+                    .clicked()
+                && let Some(file) = self.vault.file(id)
+            {
+                self.notice = open_file(&file).err();
+            }
+        });
 
         let mut facts = Vec::new();
         if let Some(updated) = &page.updated {
@@ -2041,6 +2059,28 @@ fn display_path(path: &Path) -> String {
         Some(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
         None => path.display().to_string(),
     }
+}
+
+/// Open `file` in the app the system picks for its type, or say why not.
+fn open_file(file: &Path) -> Result<(), String> {
+    let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    // Neither opener reports a missing file back, so look for it first.
+    std::fs::metadata(&file)
+        .and_then(|_| launch(&file))
+        .map_err(|err| format!("cannot open {}: {err}", file.display()))
+}
+
+#[cfg(not(test))]
+fn launch(file: &Path) -> std::io::Result<()> {
+    let opener = if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(opener).arg(file).spawn()?;
+    // Waited for off the UI thread, so a finished opener does not linger as a zombie process.
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(test)]

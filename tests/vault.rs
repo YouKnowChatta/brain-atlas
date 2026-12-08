@@ -336,6 +336,20 @@ fn hidden_kinds_carry_over_to_a_reload_by_folder_name() {
 }
 
 #[test]
+fn a_page_has_its_markdown_file_and_a_ghost_has_none() {
+    let vault = fixture();
+    let id = |path: &str| vault.page_by_path(path).unwrap().id;
+    let file = vault
+        .file(id("projects/alpha"))
+        .expect("a real page has a file");
+    assert_eq!(
+        fs::canonicalize(file).unwrap(),
+        fs::canonicalize(vault.root.join("projects").join("alpha.md")).unwrap()
+    );
+    assert_eq!(vault.file(id("nowhere")), None);
+}
+
+#[test]
 fn missing_vault_is_an_error() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-such-vault");
     assert!(Vault::load(&root).is_err());

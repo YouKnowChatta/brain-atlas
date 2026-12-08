@@ -1603,6 +1603,75 @@ fn the_key_sheet_starts_the_tour() {
     assert!(!shows(&harness, "fit the whole graph in view"));
 }
 
+thread_local! {
+    static OPENED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Stands in for the system's opener: records the file instead of opening an editor window.
+pub(super) fn launch(file: &Path) -> std::io::Result<()> {
+    OPENED.with_borrow_mut(|opened| opened.push(file.to_path_buf()));
+    Ok(())
+}
+
+/// The files opened so far in this test, as the file system names them.
+fn opened() -> Vec<PathBuf> {
+    OPENED.with_borrow(|opened| {
+        opened
+            .iter()
+            .map(|file| fs::canonicalize(file).expect("opened file exists"))
+            .collect()
+    })
+}
+
+#[test]
+fn open_file_and_ctrl_enter_open_the_selected_page_in_its_app() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    let alpha = fs::canonicalize(Path::new(FIXTURE).join("projects").join("alpha.md")).unwrap();
+
+    harness.get_by_label("Open file").click();
+    harness.run();
+    assert_eq!(opened(), vec![alpha.clone()]);
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    harness.run();
+    assert_eq!(opened(), [alpha.clone(), alpha]);
+}
+
+#[test]
+fn a_missing_page_has_no_file_to_open() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("nowhere"));
+    assert!(shows(&harness, "nowhere"));
+    assert!(harness.query_by_label("Open file").is_none());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    harness.run();
+    assert_eq!(opened(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_file_that_is_gone_is_reported_in_the_status_bar() {
+    let dir = vault_copy("open-gone");
+    let mut harness = atlas(&dir, Some("projects/alpha"));
+    // No reload arrives to drop the page before the key press.
+    let (_tx, rx) = std::sync::mpsc::channel();
+    harness.state_mut().reloads = Some(rx);
+    fs::remove_file(dir.join("projects/alpha.md")).expect("delete alpha");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    harness.run();
+
+    assert!(
+        label_values(&harness)
+            .iter()
+            .any(|label| label.starts_with("cannot open ") && label.contains("alpha.md")),
+        "{:?}",
+        label_values(&harness)
+    );
+    assert_eq!(OPENED.with_borrow(Vec::len), 0);
+    drop(harness);
+    remove_copy(&dir);
+}
+
 /// Step frames until `reloaded` holds; the watcher polls every 2 s.
 fn wait_for_reload(harness: &mut Harness<'_, AtlasApp>, reloaded: impl Fn(&AtlasApp) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);

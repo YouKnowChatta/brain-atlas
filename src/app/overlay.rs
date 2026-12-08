@@ -20,12 +20,16 @@ const GAP: f32 = 14.0;
 const SHEET_WIDTH: f32 = 700.0;
 
 /// Every key, in the words of the README's Keys table.
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     (
         "Ctrl K or /",
         "focus the search box. / and F work unless a text field has focus",
     ),
     ("Up, Down, Enter", "move through the results and open one"),
+    (
+        "Ctrl Enter",
+        "open the selected page's file in the app your system uses for it",
+    ),
     (
         "Esc",
         "clear the search. Pressed again, clear the selection",

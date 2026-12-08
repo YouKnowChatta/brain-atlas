@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::time::SystemTime;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
@@ -279,6 +279,15 @@ impl Vault {
 
     pub fn page_by_path(&self, rel_path: &str) -> Option<&Page> {
         self.resolver.by_path.get(rel_path).map(|&id| self.page(id))
+    }
+
+    /// The page's markdown file. `None` for a Missing ghost, which has no file.
+    pub fn file(&self, id: PageId) -> Option<PathBuf> {
+        let page = self.page(id);
+        (page.kind != Kind::MISSING).then(|| {
+            let rel_path = page.rel_path.replace('/', path::MAIN_SEPARATOR_STR);
+            self.root.join(rel_path + ".md")
+        })
     }
 
     /// Resolve a wikilink target or a user-supplied page name (rel_path, slug or alias) the same
