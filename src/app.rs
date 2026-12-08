@@ -2070,14 +2070,53 @@ fn open_file(file: &Path) -> Result<(), String> {
         .map_err(|err| format!("cannot open {}: {err}", file.display()))
 }
 
-#[cfg(not(test))]
+/// Calls the shell directly rather than starting `explorer.exe`, which would link the whole
+/// process-spawning machinery into the exe.
+#[cfg(all(windows, not(test)))]
 fn launch(file: &Path) -> std::io::Result<()> {
-    let opener = if cfg!(windows) {
-        "explorer.exe"
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+
+    let file: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    // SAFETY: both strings are live and NUL-terminated; the other pointers may be null.
+    let code = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // Above 32 is success. With no app set for `.md`, Windows asks which one to use.
+    if code > 32 {
+        Ok(())
     } else {
-        "xdg-open"
-    };
-    let mut child = std::process::Command::new(opener).arg(file).spawn()?;
+        Err(std::io::Error::other(format!(
+            "the shell refused it (code {code})"
+        )))
+    }
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn launch(file: &Path) -> std::io::Result<()> {
+    let mut child = std::process::Command::new("xdg-open").arg(file).spawn()?;
     // Waited for off the UI thread, so a finished opener does not linger as a zombie process.
     thread::spawn(move || child.wait());
     Ok(())

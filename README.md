@@ -37,6 +37,8 @@ To look around before you pick a folder, click **Try the example vault**. The ex
 
 The first time an atlas opens, a short tour points at the search box, the graph, the side panel and the folder path. Enter goes to the next stop, and Esc skips the rest. Once you finish or skip it, an empty `tour-done` file next to `vault.txt` keeps it from starting again. Runs with `--select`, `--query` or `--screenshot` never start it. To see it again, press `?` and click **Take the tour**.
 
+![The first stop of the tour, on the example vault](assets/tour.png)
+
 To switch to another folder later, click the folder path at the right end of the status bar. If the saved folder has moved, the setup screen comes back and says why.
 
 For scripts and shortcuts there is a `VAULT_DIR` argument and a `BRAIN_ATLAS_VAULT` environment variable. The argument wins over the variable, and both win over the saved file. Neither one changes the saved file.
