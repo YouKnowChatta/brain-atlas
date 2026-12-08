@@ -71,7 +71,7 @@ Wikilinks come in these forms, and can be combined:
 
 - `[[name]]` links to the page whose file is `name.md`, in any folder, as long as only one page has that name.
 - `[[folder/name]]` links by path from the vault root.
-- `[[name|label]]` reads as `label` in the rendered page.
+- `[[name|label]]` reads as `label` in the rendered page. Inside a table, write `[[name\|label]]`, because a bare `|` would end the cell.
 - `[[name#heading]]` links to the page. The heading part is dropped.
 
 A target is looked up as a path first, then as a unique file name, then as a unique alias, and then all three again without regard to case. A `.md` suffix in the target is fine. Anything inside a code block or inline code is not a link.

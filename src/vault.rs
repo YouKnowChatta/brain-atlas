@@ -517,7 +517,9 @@ pub fn wikilinks(text: &str) -> Vec<WikiLink<'_>> {
             if inner.contains(['[', '\n']) {
                 return None;
             }
-            let (target, label) = match inner.split_once('|') {
+            // Inside a table the pipe is written `\|`, or it would end the cell.
+            let split = inner.split_once("\\|").or_else(|| inner.split_once('|'));
+            let (target, label) = match split {
                 Some((target, label)) => (target, Some(label.trim())),
                 None => (inner, None),
             };

@@ -131,6 +131,28 @@ fn embeds_and_footnotes_hold_links() {
 }
 
 #[test]
+fn escaped_pipe_in_a_table_separates_target_and_label() {
+    let dir = temp_dir("table");
+    fs::write(
+        dir.join("note.md"),
+        "| Page | Why |\n|---|---|\n| [[target\\|Shown]] | it is |\n",
+    )
+    .unwrap();
+    fs::write(dir.join("target.md"), "").unwrap();
+    let vault = Vault::load(&dir).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        link_rows(&vault),
+        [("note".to_string(), "target".to_string(), LinkOrigin::Body)]
+    );
+    assert_eq!(
+        plain_line("| [[target\\|Shown]] | it is |"),
+        "| Shown | it is |"
+    );
+}
+
+#[test]
 fn repeated_aliases_for_one_page_still_resolve() {
     let dir = temp_dir("aliases");
     fs::write(
