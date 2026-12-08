@@ -15,23 +15,36 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+use super::tour::{DIM, Stop};
 use super::{AtlasApp, StartOptions};
 use crate::vault::Vault;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vault");
 
 fn atlas(vault_dir: &Path, select: Option<&str>) -> Harness<'static, AtlasApp> {
-    let vault = Vault::load(vault_dir).expect("vault loads");
     let options = StartOptions {
         select: select.map(str::to_string),
         query: None,
         screenshot: None,
     };
+    build(vault_dir, options, None)
+}
+
+/// The atlas with the tour on offer: `tour_done` is where it records that it was seen.
+fn build(
+    vault_dir: &Path,
+    options: StartOptions,
+    tour_done: Option<&Path>,
+) -> Harness<'static, AtlasApp> {
+    let vault = Vault::load(vault_dir).expect("vault loads");
+    let tour_done = tour_done.map(Path::to_path_buf);
     Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
         // A reheated layout cools over about a hundred frames.
         .with_max_steps(400)
-        .build_eframe(move |cc| AtlasApp::new(&cc.egui_ctx, vault, options, Arc::default()))
+        .build_eframe(move |cc| {
+            AtlasApp::new(&cc.egui_ctx, vault, options, Arc::default(), tour_done)
+        })
 }
 
 /// A fresh copy of the fixture vault that a test may change.
@@ -1357,6 +1370,152 @@ fn quick_grab_of_a_node_moves_the_node() {
     );
 }
 
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("brain-atlas-tour-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn on_tour(tour_done: &Path) -> Harness<'static, AtlasApp> {
+    build(Path::new(FIXTURE), StartOptions::default(), Some(tour_done))
+}
+
+#[test]
+fn tour_walks_four_stops_and_records_that_it_was_seen() {
+    let dir = temp_dir("walk");
+    let tour_done = dir.join("tour-done");
+    let mut harness = on_tour(&tour_done);
+    assert!(shows(&harness, "1 of 4"));
+
+    press(&mut harness, Key::Enter);
+    assert!(shows(&harness, "2 of 4"));
+    harness.get_by_label("Next").click();
+    harness.run();
+    assert!(shows(&harness, "3 of 4"));
+    press(&mut harness, Key::Enter);
+    assert!(shows(&harness, "4 of 4"));
+    assert!(harness.query_by_label("Next").is_none());
+    assert!(!tour_done.exists());
+
+    harness.get_by_label("Done").click();
+    harness.run();
+    assert!(!shows(&harness, "4 of 4"));
+    assert!(tour_done.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_window_behind_the_tour_takes_no_clicks_or_shortcuts() {
+    let dir = temp_dir("behind");
+    let mut harness = on_tour(&dir.join("tour-done"));
+    let gamma = node_on_screen(harness.state(), "system/gamma");
+    click_at(&mut harness, gamma);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+
+    assert_eq!(open_page(&harness), None);
+    assert!(!search_box_focused(&harness));
+    assert!(shows(&harness, "1 of 4"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn escape_and_skip_tour_end_the_tour_and_record_it() {
+    type Leave = fn(&mut Harness<'_, AtlasApp>);
+    let leaves: [(&str, Leave); 2] = [
+        ("escape", |h| press(h, Key::Escape)),
+        ("skip", |h| {
+            h.get_by_label("Skip tour").click();
+            h.run();
+        }),
+    ];
+    let dir = temp_dir("leave");
+    for (name, leave) in leaves {
+        let tour_done = dir.join(name);
+        let mut harness = on_tour(&tour_done);
+        assert!(shows(&harness, "1 of 4"), "{name}");
+        leave(&mut harness);
+        assert!(!shows(&harness, "1 of 4"), "{name}");
+        assert!(tour_done.exists(), "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tour_does_not_start_once_seen_or_for_a_page_or_a_search_from_the_command_line() {
+    let dir = temp_dir("not-started");
+    let seen = dir.join("seen");
+    fs::write(&seen, "").expect("write marker");
+    let unseen = dir.join("unseen");
+    let runs = [
+        (StartOptions::default(), &seen),
+        (
+            StartOptions {
+                select: Some("alpha".into()),
+                ..StartOptions::default()
+            },
+            &unseen,
+        ),
+        (
+            StartOptions {
+                query: Some("gamma".into()),
+                ..StartOptions::default()
+            },
+            &unseen,
+        ),
+    ];
+    for (options, tour_done) in runs {
+        let harness = build(Path::new(FIXTURE), options, Some(tour_done));
+        assert!(!shows(&harness, "1 of 4"));
+    }
+    assert!(!unseen.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Whether one of the tour's dimming rectangles covers `point`.
+fn dimmed(harness: &Harness<'_, AtlasApp>, point: Pos2) -> bool {
+    harness.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Rect(rect) if rect.fill == DIM && rect.rect.contains(point))
+    })
+}
+
+#[test]
+fn each_stop_dims_everything_but_its_own_region() {
+    let dir = temp_dir("dim");
+    let mut harness = on_tour(&dir.join("tour-done"));
+    let canvas = harness.state().canvas;
+    let folder = harness
+        .query_all_by_role(Role::Label)
+        .find(|node| {
+            node.value()
+                .is_some_and(|value| value.ends_with("tests/fixtures/vault"))
+        })
+        .expect("status bar shows the vault path")
+        .rect()
+        .center();
+    // The search box, the graph, the side panel and the folder path, in the tour's order.
+    let points = [
+        harness.get_by_role(Role::TextInput).rect().center(),
+        canvas.center(),
+        Pos2::new(canvas.right() + 100.0, canvas.center().y),
+        folder,
+    ];
+    for stop in 0..points.len() {
+        for (region, &point) in points.iter().enumerate() {
+            assert_eq!(
+                dimmed(&harness, point),
+                region != stop,
+                "stop {}, region {}",
+                stop + 1,
+                region + 1
+            );
+        }
+        press(&mut harness, Key::Enter);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Step frames until `reloaded` holds; the watcher polls every 2 s.
 fn wait_for_reload(harness: &mut Harness<'_, AtlasApp>, reloaded: impl Fn(&AtlasApp) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1578,7 +1737,7 @@ fn hold_alpha(harness: &mut Harness<'_, AtlasApp>) {
 #[test]
 fn every_idle_state_stops_repainting() {
     type Setup = fn(&mut Harness<'_, AtlasApp>);
-    let states: [(&str, bool, Setup); 13] = [
+    let states: [(&str, bool, Setup); 14] = [
         ("after dropping a dragged node", false, |h| {
             let grab = node_on_screen(h.state(), "projects/alpha");
             drag(h, grab, grab + vec2(80.0, 40.0), 8);
@@ -1635,6 +1794,9 @@ fn every_idle_state_stops_repainting() {
                 .rect()
                 .center();
             frame(h, vec![Event::PointerMoved(chip)]);
+        }),
+        ("with the tour open", false, |h| {
+            h.state_mut().tour = Some(Stop::Graph);
         }),
         ("with the pointer resting over a result row", true, |h| {
             open_search(h, "gamma");

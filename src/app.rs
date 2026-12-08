@@ -25,8 +25,10 @@ use crate::vault::{self, Kind, KindSet, LinkOrigin, MAX_KINDS, PageId, Vault};
 mod recent;
 mod results;
 mod setup;
+mod tour;
 
 use setup::Root;
+use tour::Stop;
 
 const CANVAS: Color32 = Color32::from_rgb(0x0A, 0x0D, 0x13);
 const CANVAS_GLOW: Color32 = Color32::from_rgb(0x13, 0x19, 0x26);
@@ -93,6 +95,9 @@ pub fn run(
         viewport,
         ..Default::default()
     };
+    let tour_done = settings_file
+        .as_ref()
+        .map(|file| file.with_file_name("tour-done"));
     eframe::run_native(
         "Brain Atlas",
         native,
@@ -103,6 +108,7 @@ pub fn run(
                 options,
                 app_outcome,
                 settings_file,
+                tour_done,
             )))
         }),
     )
@@ -406,16 +412,26 @@ struct AtlasApp {
     screenshot: Option<Screenshot>,
     /// Set when the status bar path was clicked; `Root` then shows the setup screen.
     change_vault: bool,
+    tour: Option<Stop>,
+    /// The file whose presence records that the tour was seen.
+    tour_done: Option<PathBuf>,
 }
 
 impl AtlasApp {
+    /// The tour starts when `tour_done` is given and absent, unless the command line asked for
+    /// a page, a search or a screenshot.
     fn new(
         ctx: &egui::Context,
         vault: Vault,
         options: StartOptions,
         outcome: ShotOutcome,
+        tour_done: Option<PathBuf>,
     ) -> AtlasApp {
         apply_theme(ctx);
+        let scripted =
+            options.select.is_some() || options.query.is_some() || options.screenshot.is_some();
+        let tour = (!scripted && tour_done.as_ref().is_some_and(|marker| !marker.exists()))
+            .then_some(Stop::Search);
         let screenshot = options
             .screenshot
             .map(|path| Screenshot::new(path, outcome));
@@ -450,6 +466,8 @@ impl AtlasApp {
             notice: None,
             screenshot,
             change_vault: false,
+            tour,
+            tour_done,
             vault,
         };
         app.count_kinds();
@@ -722,8 +740,10 @@ impl AtlasApp {
         }
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
+    /// Returns where the folder path is.
+    fn status_bar(&mut self, ui: &mut egui::Ui) -> Rect {
         let stats = self.vault.stats();
+        let mut folder = Rect::NOTHING;
         egui::Panel::bottom("status")
             .exact_size(28.0)
             .frame(
@@ -769,22 +789,24 @@ impl AtlasApp {
                         let path =
                             egui::Label::new(weak(display_path(&self.vault.root)).monospace())
                                 .sense(Sense::click());
-                        if ui
+                        let path = ui
                             .add(path)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Change vault")
-                            .clicked()
-                        {
+                            .on_hover_text("Change vault");
+                        folder = path.rect;
+                        if path.clicked() {
                             self.change_vault = true;
                         }
                     });
                 });
             });
+        folder
     }
 
-    fn detail_panel(&mut self, ui: &mut egui::Ui, now: f64) {
+    /// Returns where the panel is.
+    fn detail_panel(&mut self, ui: &mut egui::Ui, now: f64) -> Rect {
         let mut navigate: Option<PageId> = None;
-        egui::Panel::right("detail")
+        let panel = egui::Panel::right("detail")
             .default_size(600.0)
             .size_range(320.0..=720.0)
             .frame(
@@ -810,10 +832,13 @@ impl AtlasApp {
                                 };
                             });
                     });
-            });
+            })
+            .response
+            .rect;
         if let Some(page) = navigate {
             self.select(page, true, now);
         }
+        panel
     }
 
     /// Returns a page to navigate to when a link in the panel was clicked.
@@ -1535,7 +1560,10 @@ impl eframe::App for AtlasApp {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
 
-        self.handle_keys(&ctx, now);
+        // While the tour is open, only its own keys work.
+        if self.tour.is_none() {
+            self.handle_keys(&ctx, now);
+        }
         let latest = self.reloads.as_ref().and_then(|rx| rx.try_iter().last());
         if let Some(vault) = latest {
             self.apply_vault(vault);
@@ -1544,8 +1572,8 @@ impl eframe::App for AtlasApp {
         let search_rect = self.top_bar(ui);
         self.search
             .refresh(&self.index, &self.vault, &self.history, self.kinds);
-        self.status_bar(ui);
-        self.detail_panel(ui, now);
+        let folder_rect = self.status_bar(ui);
+        let panel_rect = self.detail_panel(ui, now);
 
         let mut animating = false;
         for _ in 0..LAYOUT_STEPS_PER_FRAME {
@@ -1558,6 +1586,15 @@ impl eframe::App for AtlasApp {
 
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, now));
         self.results_popup(&ctx, search_rect, now);
+        if let Some(stop) = self.tour {
+            let region = match stop {
+                Stop::Search => search_rect,
+                Stop::Graph => self.canvas,
+                Stop::Panel => panel_rect,
+                Stop::Folder => folder_rect,
+            };
+            self.show_tour(&ctx, stop, region);
+        }
         animating |= self.camera.flight.is_some();
 
         if animating {

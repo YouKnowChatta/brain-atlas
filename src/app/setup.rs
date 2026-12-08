@@ -22,6 +22,8 @@ pub(super) struct Root {
     /// Where a folder chosen on the setup screen is remembered. `None` when there is no
     /// settings folder to keep it in.
     settings_file: Option<PathBuf>,
+    /// Where each atlas records that the tour was seen. `None` offers no tour.
+    tour_done: Option<PathBuf>,
     screen: Screen,
 }
 
@@ -37,6 +39,7 @@ impl Root {
         options: StartOptions,
         outcome: ShotOutcome,
         settings_file: Option<PathBuf>,
+        tour_done: Option<PathBuf>,
     ) -> Root {
         apply_theme(ctx);
         let setup = |path: Option<&Path>, error, options: StartOptions| {
@@ -45,26 +48,26 @@ impl Root {
                 .map(|path| Screenshot::new(path, outcome.clone()));
             Screen::Setup(SetupScreen::new(path, error, screenshot))
         };
-        let screen = match start {
-            Start::Atlas(vault) => Screen::Atlas(Box::new(AtlasApp::new(
+        let atlas = |vault, options| {
+            Screen::Atlas(Box::new(AtlasApp::new(
                 ctx,
-                *vault,
+                vault,
                 options,
                 outcome.clone(),
-            ))),
+                tour_done.clone(),
+            )))
+        };
+        let screen = match start {
+            Start::Atlas(vault) => atlas(*vault, options),
             Start::Saved(path) => match open_vault(&path) {
-                Ok(vault) => Screen::Atlas(Box::new(AtlasApp::new(
-                    ctx,
-                    vault,
-                    options,
-                    outcome.clone(),
-                ))),
+                Ok(vault) => atlas(vault, options),
                 Err(error) => setup(Some(&path), Some(error), options),
             },
             Start::Setup { error } => setup(None, error, options),
         };
         Root {
             settings_file,
+            tour_done,
             screen,
         }
     }
@@ -82,7 +85,8 @@ impl eframe::App for Root {
             Screen::Setup(setup) => {
                 let settings_file = self.settings_file.as_deref();
                 let chosen = setup.ui(ui, settings_file);
-                match chosen.map(|choice| open_choice(ui.ctx(), choice, settings_file)) {
+                let tour_done = self.tour_done.as_deref();
+                match chosen.map(|choice| open_choice(ui.ctx(), choice, settings_file, tour_done)) {
                     Some(Ok(atlas)) => Some(Screen::Atlas(Box::new(atlas))),
                     Some(Err(error)) => {
                         setup.error = Some(error);
@@ -112,8 +116,18 @@ fn open_choice(
     ctx: &egui::Context,
     choice: Choice,
     settings_file: Option<&Path>,
+    tour_done: Option<&Path>,
 ) -> Result<AtlasApp, String> {
-    let atlas = |vault| AtlasApp::new(ctx, vault, StartOptions::default(), Arc::default());
+    let atlas = |vault| {
+        let tour_done = tour_done.map(Path::to_path_buf);
+        AtlasApp::new(
+            ctx,
+            vault,
+            StartOptions::default(),
+            Arc::default(),
+            tour_done,
+        )
+    };
     match choice {
         Choice::Folder(path) => {
             let mut atlas = atlas(open_vault(&path)?);

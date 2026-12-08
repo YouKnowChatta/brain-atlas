@@ -23,7 +23,16 @@ fn temp_dir(test: &str) -> PathBuf {
 }
 
 fn root(start: Start, settings_file: &Path) -> Harness<'static, Root> {
-    let settings_file = settings_file.to_path_buf();
+    build(start, Some(settings_file), None)
+}
+
+fn build(
+    start: Start,
+    settings_file: Option<&Path>,
+    tour_done: Option<&Path>,
+) -> Harness<'static, Root> {
+    let settings_file = settings_file.map(Path::to_path_buf);
+    let tour_done = tour_done.map(Path::to_path_buf);
     Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
         .with_max_steps(400)
@@ -33,7 +42,8 @@ fn root(start: Start, settings_file: &Path) -> Harness<'static, Root> {
                 start,
                 StartOptions::default(),
                 Arc::default(),
-                Some(settings_file),
+                settings_file,
+                tour_done,
             )
         })
 }
@@ -217,18 +227,7 @@ fn example_button_opens_the_example_next_to_the_settings_and_does_not_remember_i
 
 #[test]
 fn without_a_settings_folder_the_example_goes_in_the_temp_folder() {
-    let mut harness = Harness::builder()
-        .with_size(vec2(1600.0, 1000.0))
-        .with_max_steps(400)
-        .build_eframe(|cc| {
-            Root::new(
-                &cc.egui_ctx,
-                Start::Setup { error: None },
-                StartOptions::default(),
-                Arc::default(),
-                None,
-            )
-        });
+    let mut harness = build(Start::Setup { error: None }, None, None);
 
     harness.get_by_label("Try the example vault").click();
     harness.run();
@@ -236,6 +235,45 @@ fn without_a_settings_folder_the_example_goes_in_the_temp_folder() {
     let example = std::env::temp_dir().join("brain-atlas").join("example");
     assert_eq!(atlas_root(&harness), Some(example));
     assert_eq!(page_count(&harness), 50);
+}
+
+fn click_status_bar_path(harness: &mut Harness<'_, Root>) {
+    harness
+        .query_all_by_role(Role::Label)
+        .find(|node| {
+            node.value()
+                .is_some_and(|value| value.ends_with("tests/fixtures/vault"))
+        })
+        .expect("status bar shows the vault path")
+        .click();
+    harness.run();
+}
+
+#[test]
+fn tour_starts_when_the_first_atlas_opens_and_not_once_it_was_seen() {
+    let dir = temp_dir("tour");
+    let tour_done = dir.join("tour-done");
+    let mut harness = build(
+        Start::Setup { error: None },
+        Some(&dir.join("vault.txt")),
+        Some(&tour_done),
+    );
+    assert!(!shows(&harness, "1 of 4"));
+
+    open_typed(&mut harness, Path::new(FIXTURE));
+    assert!(shows(&harness, "1 of 4"));
+    harness.key_press(eframe::egui::Key::Escape);
+    harness.run();
+    assert!(!shows(&harness, "1 of 4"));
+    assert!(tour_done.exists());
+
+    click_status_bar_path(&mut harness);
+    assert!(on_setup(&harness));
+    harness.get_by_label("Open").click();
+    harness.run();
+    assert_eq!(atlas_root(&harness), Some(PathBuf::from(FIXTURE)));
+    assert!(!shows(&harness, "1 of 4"));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
