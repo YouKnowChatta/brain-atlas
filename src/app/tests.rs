@@ -15,7 +15,7 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::tour::{DIM, Stop};
+use super::overlay::{DIM, Overlay, Stop};
 use super::{AtlasApp, StartOptions};
 use crate::vault::Vault;
 
@@ -1395,6 +1395,12 @@ fn tour_walks_four_stops_and_records_that_it_was_seen() {
     assert!(shows(&harness, "3 of 4"));
     press(&mut harness, Key::Enter);
     assert!(shows(&harness, "4 of 4"));
+    assert!(
+        label_values(&harness)
+            .iter()
+            .any(|label| label.contains("press ? for every key")),
+        "the last stop mentions the ? key"
+    );
     assert!(harness.query_by_label("Next").is_none());
     assert!(!tour_done.exists());
 
@@ -1514,6 +1520,87 @@ fn each_stop_dims_everything_but_its_own_region() {
         press(&mut harness, Key::Enter);
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The rows of the README's Keys table, without their code marks.
+fn readme_keys() -> Vec<(String, String)> {
+    let readme =
+        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).expect("README");
+    let rows: Vec<(String, String)> = readme
+        .lines()
+        .skip_while(|line| *line != "## Keys")
+        .skip_while(|line| !line.starts_with('|'))
+        .take_while(|line| line.starts_with('|'))
+        // The header row and the `|---|---|` row.
+        .skip(2)
+        .map(|row| {
+            let cells: Vec<String> = row
+                .trim_matches('|')
+                .split('|')
+                .map(|cell| cell.trim().replace('`', ""))
+                .collect();
+            (cells[0].clone(), cells[1].clone())
+        })
+        .collect();
+    assert!(!rows.is_empty(), "no Keys table in the README");
+    rows
+}
+
+#[test]
+fn question_mark_shows_every_key_in_the_readme_and_closes_again() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert!(!shows(&harness, "fit the whole graph in view"));
+
+    press(&mut harness, Key::Questionmark);
+    for (key, does) in readme_keys() {
+        assert!(shows(&harness, &key), "{key}");
+        assert!(shows(&harness, &does), "{does}");
+    }
+    assert!(shows(&harness, "?"));
+    assert!(shows(&harness, "show these keys"));
+
+    press(&mut harness, Key::Questionmark);
+    assert!(!shows(&harness, "fit the whole graph in view"));
+}
+
+#[test]
+fn status_bar_button_opens_the_key_sheet_and_escape_closes_only_the_sheet() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    harness.get_by_label("?").click();
+    harness.run();
+    assert!(shows(&harness, "fit the whole graph in view"));
+
+    press(&mut harness, Key::Escape);
+    assert!(!shows(&harness, "fit the whole graph in view"));
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+}
+
+#[test]
+fn question_mark_in_the_search_box_is_text() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    harness.run();
+
+    frame(
+        &mut harness,
+        vec![key(Key::Questionmark, true), Event::Text("?".into())],
+    );
+    frame(&mut harness, vec![key(Key::Questionmark, false)]);
+    harness.run();
+
+    assert_eq!(search_box_value(&harness), "?");
+    assert!(!shows(&harness, "fit the whole graph in view"));
+}
+
+#[test]
+fn the_key_sheet_starts_the_tour() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    press(&mut harness, Key::Questionmark);
+    harness.get_by_label("Take the tour").click();
+    harness.run();
+
+    assert!(shows(&harness, "1 of 4"));
+    assert!(!shows(&harness, "fit the whole graph in view"));
 }
 
 /// Step frames until `reloaded` holds; the watcher polls every 2 s.
@@ -1737,7 +1824,7 @@ fn hold_alpha(harness: &mut Harness<'_, AtlasApp>) {
 #[test]
 fn every_idle_state_stops_repainting() {
     type Setup = fn(&mut Harness<'_, AtlasApp>);
-    let states: [(&str, bool, Setup); 14] = [
+    let states: [(&str, bool, Setup); 15] = [
         ("after dropping a dragged node", false, |h| {
             let grab = node_on_screen(h.state(), "projects/alpha");
             drag(h, grab, grab + vec2(80.0, 40.0), 8);
@@ -1796,7 +1883,13 @@ fn every_idle_state_stops_repainting() {
             frame(h, vec![Event::PointerMoved(chip)]);
         }),
         ("with the tour open", false, |h| {
-            h.state_mut().tour = Some(Stop::Graph);
+            h.state_mut().overlay = Some(Overlay::Tour(Stop::Graph));
+        }),
+        ("with the key sheet open", false, |h| {
+            frame(
+                h,
+                vec![key(Key::Questionmark, true), key(Key::Questionmark, false)],
+            );
         }),
         ("with the pointer resting over a result row", true, |h| {
             open_search(h, "gamma");

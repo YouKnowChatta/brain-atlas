@@ -22,13 +22,13 @@ use crate::recent::{Heading, recent};
 use crate::search::{Hit, Query, SearchIndex};
 use crate::vault::{self, Kind, KindSet, LinkOrigin, MAX_KINDS, PageId, Vault};
 
+mod overlay;
 mod recent;
 mod results;
 mod setup;
-mod tour;
 
+use overlay::{Overlay, Stop};
 use setup::Root;
-use tour::Stop;
 
 const CANVAS: Color32 = Color32::from_rgb(0x0A, 0x0D, 0x13);
 const CANVAS_GLOW: Color32 = Color32::from_rgb(0x13, 0x19, 0x26);
@@ -412,7 +412,7 @@ struct AtlasApp {
     screenshot: Option<Screenshot>,
     /// Set when the status bar path was clicked; `Root` then shows the setup screen.
     change_vault: bool,
-    tour: Option<Stop>,
+    overlay: Option<Overlay>,
     /// The file whose presence records that the tour was seen.
     tour_done: Option<PathBuf>,
 }
@@ -430,8 +430,8 @@ impl AtlasApp {
         apply_theme(ctx);
         let scripted =
             options.select.is_some() || options.query.is_some() || options.screenshot.is_some();
-        let tour = (!scripted && tour_done.as_ref().is_some_and(|marker| !marker.exists()))
-            .then_some(Stop::Search);
+        let overlay = (!scripted && tour_done.as_ref().is_some_and(|marker| !marker.exists()))
+            .then_some(Overlay::Tour(Stop::Search));
         let screenshot = options
             .screenshot
             .map(|path| Screenshot::new(path, outcome));
@@ -466,7 +466,7 @@ impl AtlasApp {
             notice: None,
             screenshot,
             change_vault: false,
-            tour,
+            overlay,
             tour_done,
             vault,
         };
@@ -610,6 +610,9 @@ impl AtlasApp {
         });
         if back || forward {
             self.step_history(back, now);
+        }
+        if !text_focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Questionmark)) {
+            self.overlay = Some(Overlay::Keys);
         }
 
         if ctrl_k || slash {
@@ -786,6 +789,10 @@ impl AtlasApp {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let keys = egui::Button::new(weak("?".into())).min_size(vec2(20.0, 18.0));
+                        if ui.add(keys).on_hover_text("Keys").clicked() {
+                            self.overlay = Some(Overlay::Keys);
+                        }
                         let path =
                             egui::Label::new(weak(display_path(&self.vault.root)).monospace())
                                 .sense(Sense::click());
@@ -1560,8 +1567,8 @@ impl eframe::App for AtlasApp {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
 
-        // While the tour is open, only its own keys work.
-        if self.tour.is_none() {
+        // While the tour or the key sheet is open, only its own keys work.
+        if self.overlay.is_none() {
             self.handle_keys(&ctx, now);
         }
         let latest = self.reloads.as_ref().and_then(|rx| rx.try_iter().last());
@@ -1586,14 +1593,18 @@ impl eframe::App for AtlasApp {
 
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, now));
         self.results_popup(&ctx, search_rect, now);
-        if let Some(stop) = self.tour {
-            let region = match stop {
-                Stop::Search => search_rect,
-                Stop::Graph => self.canvas,
-                Stop::Panel => panel_rect,
-                Stop::Folder => folder_rect,
-            };
-            self.show_tour(&ctx, stop, region);
+        match self.overlay {
+            Some(Overlay::Tour(stop)) => {
+                let region = match stop {
+                    Stop::Search => search_rect,
+                    Stop::Graph => self.canvas,
+                    Stop::Panel => panel_rect,
+                    Stop::Folder => folder_rect,
+                };
+                self.show_tour(&ctx, stop, region);
+            }
+            Some(Overlay::Keys) => self.show_keys(&ctx),
+            None => {}
         }
         animating |= self.camera.flight.is_some();
 
