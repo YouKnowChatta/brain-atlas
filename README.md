@@ -6,7 +6,7 @@ Brain Atlas is a desktop app I wrote to look at my own notes. It reads a folder 
 
 ## What it does
 
-Each page is a dot, coloured by the folder it lives in. Pages of the same kind pull toward each other, so the folders show up as clusters. A link to a page that does not exist stays on the graph as a hollow red node. That is how I find the notes I meant to write and never did.
+Each page is a dot, coloured by the folder it lives in. Pages in the same top-level folder pull toward each other, so the folders show up as clusters. A link to a page that does not exist stays on the graph as a hollow red node. That is how I find the notes I meant to write and never did.
 
 The search box lists the pages that contain every word I type. Each result shows the line of the page that matched, with the words marked, so I often get the answer without opening anything. Opening a page renders it in the side panel with its links out and its backlinks underneath. With nothing open, the panel lists pages by their `updated` date.
 
@@ -33,29 +33,21 @@ The choice is saved in a one-line text file:
 - Windows: `%APPDATA%\brain-atlas\vault.txt`
 - Linux: `$XDG_CONFIG_HOME/brain-atlas/vault.txt`, or `~/.config/brain-atlas/vault.txt` when that variable is unset
 
+To look around before you pick a folder, click **Try the example vault**. The example from `examples/vault/` is built into the program, so this also works from a download. Each click writes a fresh copy to an `example` folder next to `vault.txt` and opens it. Without a settings folder, the copy goes to the temp folder. The example is never saved as your folder.
+
+The first time an atlas opens, a short tour points at the search box, the graph, the side panel and the folder path. Enter goes to the next stop, and Esc skips the rest. Once you finish or skip it, an empty `tour-done` file next to `vault.txt` keeps it from starting again. Runs with `--select`, `--query` or `--screenshot` never start it. To see it again, press `?` and click **Take the tour**.
+
 To switch to another folder later, click the folder path at the right end of the status bar. If the saved folder has moved, the setup screen comes back and says why.
 
 For scripts and shortcuts there is a `VAULT_DIR` argument and a `BRAIN_ATLAS_VAULT` environment variable. The argument wins over the variable, and both win over the saved file. Neither one changes the saved file.
 
-Any folder of markdown with `[[wikilinks]]` works. The colours come from the folder names in the next section, and pages in any other folder are shown as Other.
+Any folder of markdown with `[[wikilinks]]` works. A vault's colours come from its own top-level folders, as the next section explains.
 
 ## What a vault looks like
 
 A vault is a folder of `.md` files, nested as deep as you like. Folders whose names start with a dot, such as `.git` or `.obsidian`, are skipped.
 
-The first folder in a page's path decides its kind:
-
-| Folder | Kind |
-|---|---|
-| `projects/` | Projects |
-| `system/` | System |
-| `decisions/` | Decisions |
-| `prefs/` | Prefs |
-| `principles/` | Principles |
-| none, a file at the top level | Meta |
-| any other folder | Other |
-
-A link that points at no file becomes a Missing node. These are the folders of my own notes. I have not made them configurable.
+The first folder in a page's path gives the page its colour and its chip in the top bar. Each top-level folder that holds pages gets a colour of its own from a fixed palette, handed out in name order. A file at the top level is Meta, and a link that points at no file becomes a Missing node. When a vault has more than 13 top-level folders, the 13 with the most pages keep a colour of their own and the pages of the rest are Other.
 
 Frontmatter is optional. It is the block between a first line of `---` and the next `---` line. The app reads flat `key: value` lines and ignores every other key, `type` included:
 
@@ -124,6 +116,7 @@ The build includes both X11 and Wayland support. Install `noto-fonts` for arrows
 |---|---|
 | `Ctrl K` or `/` | focus the search box. `/` and `F` work unless a text field has focus |
 | `Up`, `Down`, `Enter` | move through the results and open one |
+| `Ctrl Enter` | open the selected page's file in the app your system uses for it |
 | `Esc` | clear the search. Pressed again, clear the selection |
 | `F` | fit the whole graph in view |
 | `Alt Left`, `Alt Right`, mouse back and forward buttons | go back and forward through the pages you opened |
@@ -131,8 +124,9 @@ The build includes both X11 and Wayland support. Install `noto-fonts` for arrows
 | mouse wheel | zoom at the cursor |
 | drag a node | move it. It stays where you drop it |
 | click a node, or empty space | select it, or clear the selection |
+| `?` | show this list of keys. `?` works unless a text field has focus |
 
-The kind chips in the top bar hide or show a kind, in the graph and in the search results.
+The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does.
 
 ## Command line
 
@@ -181,8 +175,9 @@ Measured on one desktop with a 112-page vault, the release exe is about 6 MB. St
 Some limits I know about:
 
 - It only reads. There is no editing, and it never writes into the vault.
-- The kinds are tied to the folder names above.
+- A folder's colour comes from its place in name order, so a new folder can change the colours of the folders that sort after it.
 - The frontmatter reader understands flat `key: value` lines and nothing nested.
+- On Linux, **Open file** hands the path to `xdg-open`. I have not tried that on a Linux desktop.
 - There is no folder dialog on the setup screen. You drop the folder or paste its path.
 - Window placement only happens on Windows.
 - Dates show exactly as written, with no "3 days ago", because the app does not know your time zone.

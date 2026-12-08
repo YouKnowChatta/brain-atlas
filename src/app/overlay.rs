@@ -20,7 +20,7 @@ const GAP: f32 = 14.0;
 const SHEET_WIDTH: f32 = 700.0;
 
 /// Every key, in the words of the README's Keys table.
-const KEYS: [(&str, &str); 11] = [
+pub(super) const KEYS: [(&str, &str); 11] = [
     (
         "Ctrl K or /",
         "focus the search box. / and F work unless a text field has focus",
@@ -46,7 +46,10 @@ const KEYS: [(&str, &str); 11] = [
         "click a node, or empty space",
         "select it, or clear the selection",
     ),
-    ("?", "show these keys"),
+    (
+        "?",
+        "show this list of keys. ? works unless a text field has focus",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -15,7 +15,7 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::overlay::{DIM, Overlay, Stop};
+use super::overlay::{DIM, KEYS, Overlay, Stop};
 use super::{AtlasApp, StartOptions};
 use crate::vault::Vault;
 
@@ -1547,17 +1547,24 @@ fn readme_keys() -> Vec<(String, String)> {
 }
 
 #[test]
-fn question_mark_shows_every_key_in_the_readme_and_closes_again() {
+fn question_mark_shows_the_keys_of_the_readme_and_closes_again() {
+    let readme = readme_keys();
+    let sheet: Vec<(String, String)> = KEYS
+        .iter()
+        .map(|&(key, does)| (key.to_string(), does.to_string()))
+        .collect();
+    assert_eq!(
+        sheet, readme,
+        "the key sheet and the README's Keys table differ"
+    );
     let mut harness = atlas(Path::new(FIXTURE), None);
     assert!(!shows(&harness, "fit the whole graph in view"));
 
     press(&mut harness, Key::Questionmark);
-    for (key, does) in readme_keys() {
-        assert!(shows(&harness, &key), "{key}");
-        assert!(shows(&harness, &does), "{does}");
+    for (key, does) in &readme {
+        assert!(shows(&harness, key), "{key}");
+        assert!(shows(&harness, does), "{does}");
     }
-    assert!(shows(&harness, "?"));
-    assert!(shows(&harness, "show these keys"));
 
     press(&mut harness, Key::Questionmark);
     assert!(!shows(&harness, "fit the whole graph in view"));
