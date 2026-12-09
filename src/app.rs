@@ -30,6 +30,7 @@ mod results;
 mod setup;
 
 use overlay::{Overlay, Stop};
+use recent::Listing;
 use setup::Root;
 #[cfg(test)]
 use tests::launch;
@@ -427,6 +428,8 @@ struct AtlasApp {
     kind_counts: [usize; MAX_KINDS],
     show_index_links: bool,
     selected: Option<PageId>,
+    /// What the detail panel lists while `selected` is `None`.
+    listing: Listing,
     hovered: Option<usize>,
     dragging: Option<usize>,
     search: SearchState,
@@ -489,6 +492,7 @@ impl AtlasApp {
             kind_counts: [0; MAX_KINDS],
             show_index_links: view.index_links,
             selected: None,
+            listing: Listing::Recent,
             hovered: None,
             dragging: None,
             search: SearchState::default(),
@@ -689,8 +693,10 @@ impl AtlasApp {
                 self.search.query.clear();
                 self.search.open = false;
                 ctx.memory_mut(|m| m.surrender_focus(search_id()));
-            } else {
+            } else if self.selected.is_some() {
                 self.selected = None;
+            } else {
+                self.listing = Listing::Recent;
             }
         }
         let count = self.search.hits.len().min(SEARCH_ROWS_SHOWN);
@@ -830,11 +836,26 @@ impl AtlasApp {
                     } else {
                         TEXT_WEAK
                     };
-                    ui.label(
+                    let unresolved =
                         egui::RichText::new(format!("{} unresolved", stats.unresolved))
                             .size(12.0)
-                            .color(unresolved_color),
-                    );
+                            .color(unresolved_color);
+                    if stats.unresolved == 0 {
+                        ui.label(unresolved);
+                    } else if ui
+                        .add(egui::Label::new(unresolved).sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Show or hide the broken links")
+                        .clicked()
+                    {
+                        let listed = self.selected.is_none() && self.listing == Listing::Unresolved;
+                        self.selected = None;
+                        self.listing = if listed {
+                            Listing::Recent
+                        } else {
+                            Listing::Unresolved
+                        };
+                    }
                     if self.graph.nodes.len() < self.vault.pages.len() {
                         ui.label(weak("·".into()));
                         ui.label(weak(format!(
@@ -896,9 +917,10 @@ impl AtlasApp {
                             .inner_margin(Margin::symmetric(22, 20))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                navigate = match self.selected {
-                                    Some(page) => self.page_details(ui, page, now),
-                                    None => self.recent_list(ui),
+                                navigate = match (self.selected, self.listing) {
+                                    (Some(page), _) => self.page_details(ui, page, now),
+                                    (None, Listing::Recent) => self.recent_list(ui),
+                                    (None, Listing::Unresolved) => self.unresolved_list(ui),
                                 };
                             });
                     });
@@ -1063,39 +1085,11 @@ impl AtlasApp {
         let mut clicked = None;
         for &id in pages {
             let page = self.vault.page(id);
-            let width = ui.available_width();
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
-            response.widget_info(|| WidgetInfo::labeled(Role::Link, true, &page.slug));
-            let painter = ui.painter();
-            if response.hovered() {
-                painter.rect_filled(rect, CornerRadius::same(6), RAISED);
-            }
-            paint_kind_dot(
-                painter,
-                rect.left_center() + vec2(10.0, 0.0),
-                4.5,
-                page.kind,
-                1.0,
-            );
-            let text_rect =
-                Rect::from_min_max(rect.min + vec2(22.0, 0.0), rect.max - vec2(6.0, 0.0));
-            let job = single_line_job(
-                vec![
-                    (page.slug.clone(), 13.5, TEXT),
-                    (format!("   {}", page.summary), 12.5, TEXT_WEAK),
-                ],
-                text_rect.width(),
-            );
-            let galley = painter.layout_job(job);
-            painter.galley(
-                Pos2::new(text_rect.left(), rect.center().y - galley.size().y / 2.0),
-                galley,
-                TEXT,
-            );
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+            let sections = vec![
+                (page.slug.clone(), 13.5, TEXT),
+                (format!("   {}", page.summary), 12.5, TEXT_WEAK),
+            ];
+            if link_row(ui, page.kind, &page.slug, sections).clicked() {
                 clicked = Some(id);
             }
         }
@@ -1947,6 +1941,38 @@ fn section_heading(ui: &mut egui::Ui, text: &str) {
             .color(TEXT_WEAK),
     );
     ui.add_space(4.0);
+}
+
+/// One clickable row of a page list, named `label`: the dot of `kind`, then `sections` on one
+/// line.
+fn link_row(
+    ui: &mut egui::Ui,
+    kind: Kind,
+    label: &str,
+    sections: Vec<(String, f32, Color32)>,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(6), RAISED);
+    }
+    paint_kind_dot(
+        painter,
+        rect.left_center() + vec2(10.0, 0.0),
+        4.5,
+        kind,
+        1.0,
+    );
+    let text_rect = Rect::from_min_max(rect.min + vec2(22.0, 0.0), rect.max - vec2(6.0, 0.0));
+    let galley = painter.layout_job(single_line_job(sections, text_rect.width()));
+    painter.galley(
+        Pos2::new(text_rect.left(), rect.center().y - galley.size().y / 2.0),
+        galley,
+        TEXT,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// One row of text sections, cut with an ellipsis at `width`.

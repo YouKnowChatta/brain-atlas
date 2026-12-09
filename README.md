@@ -121,13 +121,14 @@ The build includes both X11 and Wayland support. Install `noto-fonts` for arrows
 | `Ctrl K` or `/` | focus the search box. `/` and `F` work unless a text field has focus |
 | `Up`, `Down`, `Enter` | move through the results and open one |
 | `Ctrl Enter` | open the selected page's file in the app your system uses for it |
-| `Esc` | clear the search. Pressed again, clear the selection |
+| `Esc` | clear the search. Pressed again, clear the selection, then close the list of broken links |
 | `F` | fit the whole graph in view |
 | `Alt Left`, `Alt Right`, mouse back and forward buttons | go back and forward through the pages you opened |
 | drag the background | pan |
 | mouse wheel | zoom at the cursor |
 | drag a node | move it. It stays where you drop it |
 | click a node, or empty space | select it, or clear the selection |
+| click the unresolved count in the status bar | list the broken links in the side panel. Click a row to open its page, or the count again to close the list |
 | `?` | show this list of keys. `?` works unless a text field has focus |
 
 The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. Each vault remembers which chips are off and whether Index links are on. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does.

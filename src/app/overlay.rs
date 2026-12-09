@@ -20,7 +20,7 @@ const GAP: f32 = 14.0;
 const SHEET_WIDTH: f32 = 700.0;
 
 /// Every key, in the words of the README's Keys table.
-pub(super) const KEYS: [(&str, &str); 11] = [
+pub(super) const KEYS: [(&str, &str); 12] = [
     (
         "Ctrl K or /",
         "focus the search box. / and F work unless a text field has focus",
@@ -32,7 +32,7 @@ pub(super) const KEYS: [(&str, &str); 11] = [
     ),
     (
         "Esc",
-        "clear the search. Pressed again, clear the selection",
+        "clear the search. Pressed again, clear the selection, then close the list of broken links",
     ),
     ("F", "fit the whole graph in view"),
     (
@@ -45,6 +45,11 @@ pub(super) const KEYS: [(&str, &str); 11] = [
     (
         "click a node, or empty space",
         "select it, or clear the selection",
+    ),
+    (
+        "click the unresolved count in the status bar",
+        "list the broken links in the side panel. Click a row to open its page, or the count \
+         again to close the list",
     ),
     (
         "?",

@@ -464,6 +464,95 @@ fn escape_clears_query_then_selection() {
     assert!(!shows(&harness, "Alpha project"));
 }
 
+/// Click the label in the status bar that reads `count`, such as "1 unresolved".
+fn click_count(harness: &mut Harness<'_, AtlasApp>, count: &str) {
+    harness
+        .query_all_by_value(count)
+        .find(|node| node.accesskit_node().role() == Role::Label)
+        .expect("the status bar shows the count")
+        .click();
+    harness.run();
+}
+
+/// The fixture's one broken link, as its row in the list reads.
+const BROKEN_ROW: &str = "projects/alpha → nowhere";
+
+#[test]
+fn the_unresolved_count_lists_the_broken_links_and_a_row_flies_to_its_page() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+
+    click_count(&mut harness, "1 unresolved");
+    assert!(shows(&harness, "UNRESOLVED LINKS  1"));
+    assert!(!shows(&harness, "RECENTLY UPDATED"));
+    let row = harness.get_by_role_and_label(Role::Link, BROKEN_ROW).rect();
+
+    // Pan far away, so opening the page has to bring it into view.
+    let app = harness.state_mut();
+    app.camera.flight = None;
+    app.camera.view.center += vec2(5000.0, 0.0);
+    harness.run();
+    click_at(&mut harness, row.center());
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+    assert!(
+        harness
+            .state()
+            .canvas
+            .contains(node_on_screen(harness.state(), "projects/alpha"))
+    );
+}
+
+#[test]
+fn with_a_page_open_the_count_shows_the_broken_links_in_its_place() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("system/gamma"));
+    click_count(&mut harness, "1 unresolved");
+    assert_eq!(open_page(&harness), None);
+    assert!(shows(&harness, "UNRESOLVED LINKS  1"));
+}
+
+#[test]
+fn the_broken_links_close_on_the_count_on_close_and_on_esc_after_search_and_selection() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    click_count(&mut harness, "1 unresolved");
+    click_count(&mut harness, "1 unresolved");
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+
+    click_count(&mut harness, "1 unresolved");
+    harness.get_by_label("Close").click();
+    harness.run();
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+
+    click_count(&mut harness, "1 unresolved");
+    let row = harness.get_by_role_and_label(Role::Link, BROKEN_ROW).rect();
+    click_at(&mut harness, row.center());
+    search_for(&mut harness, "gamma");
+    press(&mut harness, Key::Escape);
+    assert_eq!(search_box_value(&harness), "");
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+    press(&mut harness, Key::Escape);
+    assert_eq!(open_page(&harness), None);
+    assert!(shows(&harness, "UNRESOLVED LINKS  1"));
+    press(&mut harness, Key::Escape);
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+}
+
+#[test]
+fn with_no_broken_link_the_count_opens_nothing() {
+    let dir = vault_copy("no-broken-links");
+    // Without its link to `nowhere`; beta still links here by the alias.
+    fs::write(
+        dir.join("projects/alpha.md"),
+        "---\naliases: [first-letter]\n---\n# Alpha project\n",
+    )
+    .expect("write alpha");
+    let mut harness = atlas(&dir, None);
+    click_count(&mut harness, "0 unresolved");
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+    assert!(!shows(&harness, "UNRESOLVED LINKS  0"));
+    drop(harness);
+    remove_copy(&dir);
+}
+
 /// The fixture's kind chips: its top-level folders by name, then the fixed kinds that have a
 /// page. No page is Other, so it has no chip.
 const CHIPS: [&str; 7] = [
@@ -2084,7 +2173,7 @@ fn hold_alpha(harness: &mut Harness<'_, AtlasApp>) {
 #[test]
 fn every_idle_state_stops_repainting() {
     type Setup = fn(&mut Harness<'_, AtlasApp>);
-    let states: [(&str, bool, Setup); 15] = [
+    let states: [(&str, bool, Setup); 16] = [
         ("after dropping a dragged node", false, |h| {
             let grab = node_on_screen(h.state(), "projects/alpha");
             drag(h, grab, grab + vec2(80.0, 40.0), 8);
@@ -2150,6 +2239,9 @@ fn every_idle_state_stops_repainting() {
                 h,
                 vec![key(Key::Questionmark, true), key(Key::Questionmark, false)],
             );
+        }),
+        ("with the broken links listed", false, |h| {
+            click_count(h, "1 unresolved")
         }),
         ("with the pointer resting over a result row", true, |h| {
             open_search(h, "gamma");
