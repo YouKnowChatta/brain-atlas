@@ -179,6 +179,38 @@ fn repeated_aliases_for_one_page_still_resolve() {
 }
 
 #[test]
+fn a_link_to_a_page_is_its_name_when_that_leads_there_and_else_its_path() {
+    let vault = fixture();
+    let link = |path: &str| vault.link_to(vault.page_by_path(path).unwrap().id);
+    assert_eq!(link("projects/alpha"), "[[alpha]]");
+    assert_eq!(link("index"), "[[index]]");
+
+    let dir = temp_dir("names");
+    for path in [
+        "note.md",
+        "a/note.md",
+        "c/twin.md",
+        "d/twin.md",
+        "d/single.md",
+    ] {
+        let file = dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+    let link = |path: &str| vault.link_to(vault.page_by_path(path).unwrap().id);
+
+    // `note` is the top-level page's path, so the bare name leads there and not to a/note.
+    assert_eq!(link("note"), "[[note]]");
+    assert_eq!(link("a/note"), "[[a/note]]");
+    // Two pages are called twin, so the name alone leads to neither.
+    assert_eq!(link("c/twin"), "[[c/twin]]");
+    assert_eq!(link("d/twin"), "[[d/twin]]");
+    assert_eq!(link("d/single"), "[[single]]");
+}
+
+#[test]
 fn frontmatter_fields_are_parsed() {
     let vault = fixture();
     let alpha = vault.page_by_path("projects/alpha").unwrap();

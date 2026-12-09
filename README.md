@@ -131,7 +131,7 @@ The build includes both X11 and Wayland support. Install `noto-fonts` for arrows
 | click the unresolved count in the status bar | list the broken links in the side panel. Click a row to open its page, or the count again to close the list |
 | `?` | show this list of keys. `?` works unless a text field has focus |
 
-The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. Each vault remembers which chips are off and whether Index links are on. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does.
+The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. Each vault remembers which chips are off and whether Index links are on. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does. Beside it, **Copy link** copies the shortest `[[wikilink]]` that leads to the page: `[[name]]`, or `[[folder/name]]` when the name alone would lead somewhere else.
 
 ## Command line
 

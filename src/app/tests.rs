@@ -1766,6 +1766,37 @@ fn a_missing_page_has_no_file_to_open() {
     assert_eq!(opened(), Vec::<PathBuf>::new());
 }
 
+/// Click Copy link and return the text it put on the clipboard.
+fn copy_link(harness: &mut Harness<'_, AtlasApp>) -> Option<String> {
+    let button = harness.get_by_label("Copy link").rect().center();
+    click_at(harness, button)
+        .into_iter()
+        .find_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        })
+}
+
+#[test]
+fn copy_link_copies_the_page_name_when_it_leads_to_the_page_and_else_the_path() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    assert_eq!(copy_link(&mut harness).as_deref(), Some("[[alpha]]"));
+
+    let dir = vault_copy("copy-link");
+    // A second page named alpha, so the name alone leads to neither.
+    fs::write(dir.join("archive/alpha.md"), "").expect("write a second alpha");
+    let mut harness = atlas(&dir, Some("projects/alpha"));
+    assert_eq!(
+        copy_link(&mut harness).as_deref(),
+        Some("[[projects/alpha]]")
+    );
+    drop(harness);
+    remove_copy(&dir);
+
+    let harness = atlas(Path::new(FIXTURE), Some("nowhere"));
+    assert!(harness.query_by_label("Copy link").is_none());
+}
+
 #[test]
 fn a_file_that_is_gone_is_reported_in_the_status_bar() {
     let dir = vault_copy("open-gone");

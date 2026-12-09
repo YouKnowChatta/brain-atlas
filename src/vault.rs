@@ -347,6 +347,18 @@ impl Vault {
         self.resolver.resolve(clean_target(target))
     }
 
+    /// The shortest wikilink to the page: `[[name]]` when that name resolves to it, else
+    /// `[[rel_path]]`.
+    pub fn link_to(&self, id: PageId) -> String {
+        let page = self.page(id);
+        let target = if self.resolve(&page.slug) == Some(id) {
+            &page.slug
+        } else {
+            &page.rel_path
+        };
+        format!("[[{target}]]")
+    }
+
     pub fn stats(&self) -> Stats {
         let mut has_body_link = vec![false; self.pages.len()];
         let mut stats = Stats::default();

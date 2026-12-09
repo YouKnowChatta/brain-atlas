@@ -959,14 +959,23 @@ impl AtlasApp {
                     .size(12.0)
                     .color(TEXT_WEAK),
             );
-            if page.kind != Kind::MISSING
-                && ui
+            if page.kind != Kind::MISSING {
+                if ui
                     .small_button("Open file")
                     .on_hover_text("Ctrl Enter")
                     .clicked()
-                && let Some(file) = self.vault.file(id)
-            {
-                self.notice = open_file(&file).err();
+                    && let Some(file) = self.vault.file(id)
+                {
+                    self.notice = open_file(&file).err();
+                }
+                let link = self.vault.link_to(id);
+                if ui
+                    .small_button("Copy link")
+                    .on_hover_text(link.as_str())
+                    .clicked()
+                {
+                    ui.ctx().copy_text(link);
+                }
             }
         });
 
