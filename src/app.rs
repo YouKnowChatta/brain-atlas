@@ -2,6 +2,7 @@
 //! status line. It owns no vault logic; everything it shows comes from `vault`, `search` and
 //! `layout`.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ use crate::placement;
 use crate::recent::{Heading, recent};
 use crate::search::{Hit, Query, SearchIndex};
 use crate::vault::{self, Kind, KindSet, LinkOrigin, MAX_KINDS, PageId, Slots, Vault};
+use crate::view::{self, ViewState};
 
 mod overlay;
 mod recent;
@@ -52,7 +54,7 @@ const RELOAD_POLL: Duration = Duration::from_secs(2);
 
 /// What the window opens on.
 pub enum Start {
-    Atlas(Box<Vault>),
+    Atlas(Box<Opened>),
     /// The saved folder: the atlas when it still reads as a vault, else the setup screen
     /// saying why not.
     Saved(PathBuf),
@@ -71,11 +73,13 @@ pub struct StartOptions {
 
 type ShotOutcome = Arc<Mutex<Option<Result<(), String>>>>;
 
-/// `settings_file` is where a folder chosen on the setup screen is saved.
+/// `settings_file` is where a folder chosen on the setup screen is saved, and `views` the folder
+/// of view files; without it no view is kept.
 pub fn run(
     start: Start,
     options: StartOptions,
     settings_file: Option<PathBuf>,
+    views: Option<PathBuf>,
 ) -> Result<(), String> {
     let wants_screenshot = options.screenshot.is_some();
     let outcome: ShotOutcome = Arc::default();
@@ -111,6 +115,7 @@ pub fn run(
                 app_outcome,
                 settings_file,
                 tour_done,
+                views,
             )))
         }),
     )
@@ -124,6 +129,27 @@ pub fn run(
         .map_err(|_| "screenshot state poisoned".to_string())?
         .take();
     result.unwrap_or_else(|| Err("window closed before the screenshot was taken".into()))
+}
+
+/// A vault read for the atlas, with the view it was last left in.
+pub struct Opened {
+    vault: Vault,
+    /// Where the view is kept; `None` keeps none.
+    view_file: Option<PathBuf>,
+    view: ViewState,
+}
+
+/// Read the vault at `root` with the colours its view file in `views` keeps. Without `views` the
+/// vault opens as on a first run and its view is not kept.
+pub fn open(root: &Path, views: Option<&Path>) -> io::Result<Opened> {
+    let view_file = views.map(|views| view::file(views, root));
+    let view = view_file.as_deref().map(view::read).unwrap_or_default();
+    let vault = Vault::load(root, &view.colors)?;
+    Ok(Opened {
+        vault,
+        view_file,
+        view,
+    })
 }
 
 fn kind_color(kind: Kind) -> Color32 {
@@ -417,6 +443,8 @@ struct AtlasApp {
     overlay: Option<Overlay>,
     /// The file whose presence records that the tour was seen.
     tour_done: Option<PathBuf>,
+    /// Where the view is kept; `None` keeps none.
+    view_file: Option<PathBuf>,
 }
 
 impl AtlasApp {
@@ -424,11 +452,16 @@ impl AtlasApp {
     /// a page, a search or a screenshot.
     fn new(
         ctx: &egui::Context,
-        vault: Vault,
+        opened: Opened,
         options: StartOptions,
         outcome: ShotOutcome,
         tour_done: Option<PathBuf>,
     ) -> AtlasApp {
+        let Opened {
+            vault,
+            view_file,
+            view,
+        } = opened;
         apply_theme(ctx);
         let scripted =
             options.select.is_some() || options.query.is_some() || options.screenshot.is_some();
@@ -452,9 +485,9 @@ impl AtlasApp {
             },
             camera_placed: false,
             canvas: Rect::NOTHING,
-            kinds: KindSet::ALL,
+            kinds: view.shown(&vault.kinds),
             kind_counts: [0; MAX_KINDS],
-            show_index_links: false,
+            show_index_links: view.index_links,
             selected: None,
             hovered: None,
             dragging: None,
@@ -470,6 +503,7 @@ impl AtlasApp {
             change_vault: false,
             overlay,
             tour_done,
+            view_file,
             vault,
         };
         app.count_kinds();
@@ -477,6 +511,10 @@ impl AtlasApp {
             .rebuild(&app.vault, app.kinds, app.show_index_links);
         // Settle before the first frame: the graph opens finished instead of wobbling into place.
         while !app.graph.layout.step() {}
+        // The file has other slots on a first run, or when a folder came or went since.
+        if view.colors != app.vault.kinds.slots() {
+            app.save_view();
+        }
 
         if let Some(name) = options.select {
             match app.vault.resolve(&name) {
@@ -501,6 +539,7 @@ impl AtlasApp {
 
     fn apply_vault(&mut self, vault: Vault) {
         let selected_path = self.selected.map(|id| self.vault.page(id).rel_path.clone());
+        let slots_changed = vault.kinds.slots() != self.vault.kinds.slots();
         self.kinds = vault.kinds.carry(&self.vault.kinds, self.kinds);
         self.vault = vault;
         self.index = SearchIndex::new(&self.vault);
@@ -514,6 +553,9 @@ impl AtlasApp {
         self.count_kinds();
         self.graph
             .rebuild(&self.vault, self.kinds, self.show_index_links);
+        if slots_changed {
+            self.save_view();
+        }
     }
 
     fn set_kinds(&mut self, kinds: KindSet) {
@@ -522,6 +564,19 @@ impl AtlasApp {
         self.dragging = None;
         self.graph
             .rebuild(&self.vault, self.kinds, self.show_index_links);
+        self.save_view();
+    }
+
+    /// Write the view file, when the vault keeps one, so the next run opens the vault as it is
+    /// shown now.
+    fn save_view(&mut self) {
+        let Some(file) = &self.view_file else {
+            return;
+        };
+        let view = ViewState::new(&self.vault.kinds, self.kinds, self.show_index_links);
+        if let Err(err) = view::write(file, &view) {
+            self.notice = Some(err);
+        }
     }
 
     /// Open a page as a step that Back returns from.
@@ -686,6 +741,7 @@ impl AtlasApp {
                             self.show_index_links = !self.show_index_links;
                             self.graph
                                 .rebuild(&self.vault, self.kinds, self.show_index_links);
+                            self.save_view();
                         }
                     });
                 });

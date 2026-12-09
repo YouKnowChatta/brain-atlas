@@ -27,24 +27,41 @@ fn atlas(vault_dir: &Path, select: Option<&str>) -> Harness<'static, AtlasApp> {
         query: None,
         screenshot: None,
     };
-    build(vault_dir, options, None)
+    build(vault_dir, options, None, None)
 }
 
-/// The atlas with the tour on offer: `tour_done` is where it records that it was seen.
+/// The atlas with the tour on offer: `tour_done` is where it records that it was seen. With
+/// `views`, it keeps the vault's view in that folder.
 fn build(
     vault_dir: &Path,
     options: StartOptions,
     tour_done: Option<&Path>,
+    views: Option<&Path>,
 ) -> Harness<'static, AtlasApp> {
-    let vault = Vault::load(vault_dir, &Slots::new()).expect("vault loads");
+    let opened = super::open(vault_dir, views).expect("vault loads");
     let tour_done = tour_done.map(Path::to_path_buf);
     Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
         // A reheated layout cools over about a hundred frames.
         .with_max_steps(400)
         .build_eframe(move |cc| {
-            AtlasApp::new(&cc.egui_ctx, vault, options, Arc::default(), tour_done)
+            AtlasApp::new(&cc.egui_ctx, opened, options, Arc::default(), tour_done)
         })
+}
+
+/// The atlas keeping its view of `vault_dir` in `views`.
+fn kept(vault_dir: &Path, views: &Path) -> Harness<'static, AtlasApp> {
+    build(vault_dir, StartOptions::default(), None, Some(views))
+}
+
+/// The one view file in `views`.
+fn view_file(views: &Path) -> PathBuf {
+    let files: Vec<PathBuf> = fs::read_dir(views)
+        .expect("views folder")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    files[0].clone()
 }
 
 /// A fresh copy of the fixture vault that a test may change.
@@ -1378,7 +1395,12 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn on_tour(tour_done: &Path) -> Harness<'static, AtlasApp> {
-    build(Path::new(FIXTURE), StartOptions::default(), Some(tour_done))
+    build(
+        Path::new(FIXTURE),
+        StartOptions::default(),
+        Some(tour_done),
+        None,
+    )
 }
 
 #[test]
@@ -1472,7 +1494,7 @@ fn tour_does_not_start_once_seen_or_for_a_page_or_a_search_from_the_command_line
         ),
     ];
     for (options, tour_done) in runs {
-        let harness = build(Path::new(FIXTURE), options, Some(tour_done));
+        let harness = build(Path::new(FIXTURE), options, Some(tour_done), None);
         assert!(!shows(&harness, "1 of 4"));
     }
     assert!(!unseen.exists());
@@ -1786,6 +1808,120 @@ fn a_folder_added_while_open_takes_a_free_colour_and_the_others_keep_theirs() {
     );
     drop(harness);
     remove_copy(&dir);
+}
+
+#[test]
+fn hidden_chips_and_index_links_are_kept_for_the_next_run() {
+    let dir = temp_dir("view-kept");
+    let views = dir.join("views");
+    let mut harness = kept(Path::new(FIXTURE), &views);
+    harness
+        .get_by_role_and_label(Role::CheckBox, "system")
+        .click();
+    harness.run();
+    harness.get_by_role(Role::Switch).click();
+    harness.run();
+    drop(harness);
+
+    assert_eq!(
+        fs::read_to_string(view_file(&views)).expect("view file"),
+        "index-links on\nhidden system\n\
+         color 0 archive\ncolor 1 decisions\ncolor 2 prefs\ncolor 3 projects\ncolor 4 system\n"
+    );
+    // A run with --select keeps the view as well.
+    let options = StartOptions {
+        select: Some("alpha".into()),
+        ..StartOptions::default()
+    };
+    let harness = build(Path::new(FIXTURE), options, None, Some(&views));
+    let chips = toggled(&harness, Role::CheckBox);
+    assert!(chips.contains(&("system".to_string(), false)), "{chips:?}");
+    assert!(chips.contains(&("archive".to_string(), true)), "{chips:?}");
+    assert_eq!(
+        toggled(&harness, Role::Switch),
+        [("Index links shown".to_string(), true)]
+    );
+    assert!(!graph_paths(harness.state()).contains(&"system/gamma".to_string()));
+    drop(harness);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn colours_in_the_view_file_hold_on_the_next_run() {
+    let dir = temp_dir("view-colours");
+    let views = dir.join("views");
+    drop(kept(Path::new(FIXTURE), &views));
+    let file = view_file(&views);
+    fs::write(&file, "color 7 archive\ncolor 0 system\n").expect("edit the view file");
+
+    let harness = kept(Path::new(FIXTURE), &views);
+    let color = |path: &str| {
+        let app = harness.state();
+        app.vault
+            .page_by_path(path)
+            .expect("page exists")
+            .kind
+            .color()
+    };
+    // archive and system keep slots 7 and 0; the other three fill slots 1 to 3 in name order.
+    assert_eq!(color("archive/old"), [0xA9, 0xD8, 0x6E]);
+    assert_eq!(color("system/gamma"), [0xB3, 0x8B, 0xF7]);
+    assert_eq!(color("decisions/delta"), [0xF3, 0x7F, 0xB0]);
+    assert_eq!(color("prefs/beta"), [0x63, 0xD8, 0xA9]);
+    assert_eq!(color("projects/alpha"), [0xF4, 0xA2, 0x59]);
+    drop(harness);
+    assert_eq!(
+        fs::read_to_string(&file).expect("view file"),
+        "color 7 archive\ncolor 1 decisions\ncolor 2 prefs\ncolor 3 projects\ncolor 0 system\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_folder_added_while_open_is_saved_with_its_colour() {
+    let dir = vault_copy("view-reload");
+    let views = temp_dir("view-reload").join("views");
+    let mut harness = kept(&dir, &views);
+    fs::create_dir(dir.join("aaa")).expect("create aaa");
+    fs::write(dir.join("aaa/new.md"), "").expect("write new");
+    wait_for_reload(&mut harness, |app| {
+        app.vault.page_by_path("aaa/new").is_some()
+    });
+    harness.run();
+
+    assert_eq!(
+        fs::read_to_string(view_file(&views)).expect("view file"),
+        "color 5 aaa\n\
+         color 0 archive\ncolor 1 decisions\ncolor 2 prefs\ncolor 3 projects\ncolor 4 system\n"
+    );
+    drop(harness);
+    remove_copy(&dir);
+    let _ = fs::remove_dir_all(views.parent().expect("temp folder"));
+}
+
+#[test]
+fn a_view_that_cannot_be_saved_is_reported_in_the_status_bar() {
+    let dir = temp_dir("view-blocked");
+    let views = dir.join("views");
+    let saying_why = |harness: &Harness<'_, AtlasApp>| {
+        label_values(harness)
+            .iter()
+            .any(|label| label.starts_with("cannot save ") && label.contains("views"))
+    };
+    let mut harness = kept(Path::new(FIXTURE), &views);
+    assert!(!saying_why(&harness), "{:?}", label_values(&harness));
+
+    // A folder where the view file should be.
+    let file = view_file(&views);
+    fs::remove_file(&file).expect("remove the view file");
+    fs::create_dir(&file).expect("block the view file");
+    harness
+        .get_by_role_and_label(Role::CheckBox, "system")
+        .click();
+    harness.run();
+    assert!(saying_why(&harness), "{:?}", label_values(&harness));
+    drop(harness);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

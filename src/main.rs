@@ -2,7 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -87,10 +87,12 @@ fn main() -> ExitCode {
     if args.check {
         attach_parent_console();
         return match choice {
-            VaultChoice::Given(path) | VaultChoice::Saved(path) => match load_vault(&path) {
-                Ok(vault) => print_check(&vault),
-                Err(code) => code,
-            },
+            VaultChoice::Given(path) | VaultChoice::Saved(path) => {
+                match Vault::load(&path, &Slots::new()) {
+                    Ok(vault) => print_check(&vault),
+                    Err(err) => cannot_read(&path, &err),
+                }
+            }
             VaultChoice::None => {
                 if let Some(err) = settings_error {
                     eprintln!("brain-atlas: {err}");
@@ -100,10 +102,15 @@ fn main() -> ExitCode {
         };
     }
 
+    // A screenshot shows the vault as it is, not as it was last left.
+    let views = settings_file
+        .as_ref()
+        .filter(|_| args.screenshot.is_none())
+        .map(|file| file.with_file_name("views"));
     let start = match choice {
-        VaultChoice::Given(path) => match load_vault(&path) {
-            Ok(vault) => Start::Atlas(Box::new(vault)),
-            Err(code) => return code,
+        VaultChoice::Given(path) => match app::open(&path, views.as_deref()) {
+            Ok(opened) => Start::Atlas(Box::new(opened)),
+            Err(err) => return cannot_read(&path, &err),
         },
         VaultChoice::Saved(path) => Start::Saved(path),
         VaultChoice::None => Start::Setup {
@@ -115,7 +122,7 @@ fn main() -> ExitCode {
         query: args.query,
         screenshot: args.screenshot,
     };
-    match app::run(start, options, settings_file) {
+    match app::run(start, options, settings_file, views) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             attach_parent_console();
@@ -131,12 +138,10 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn load_vault(path: &Path) -> Result<Vault, ExitCode> {
-    Vault::load(path, &Slots::new()).map_err(|err| {
-        attach_parent_console();
-        eprintln!("brain-atlas: cannot read vault {}: {err}", path.display());
-        ExitCode::FAILURE
-    })
+fn cannot_read(path: &Path, err: &io::Error) -> ExitCode {
+    attach_parent_console();
+    eprintln!("brain-atlas: cannot read vault {}: {err}", path.display());
+    ExitCode::FAILURE
 }
 
 fn print_check(vault: &Vault) -> ExitCode {

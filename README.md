@@ -39,6 +39,8 @@ The first time an atlas opens, a short tour points at the search box, the graph,
 
 ![The first stop of the tour, on the example vault](assets/tour.png)
 
+Next to `vault.txt` there is also a `views` folder, with a small text file for each vault, named by a hash of the vault's path. It remembers which chips are off, whether Index links are on, and the colour of each folder, so a vault opens the way you left it. The example vault gets a file of its own. A run with `--screenshot` neither reads nor writes these files, so a screenshot shows the vault as it is.
+
 To switch to another folder later, click the folder path at the right end of the status bar. If the saved folder has moved, the setup screen comes back and says why.
 
 For scripts and shortcuts there is a `VAULT_DIR` argument and a `BRAIN_ATLAS_VAULT` environment variable. The argument wins over the variable, and both win over the saved file. Neither one changes the saved file.
@@ -49,7 +51,7 @@ Any folder of markdown with `[[wikilinks]]` works. A vault's colours come from i
 
 A vault is a folder of `.md` files, nested as deep as you like. Folders whose names start with a dot, such as `.git` or `.obsidian`, are skipped.
 
-The first folder in a page's path gives the page its colour and its chip in the top bar. Each top-level folder that holds pages gets a colour of its own from a fixed palette, handed out in name order when the vault opens. While the app runs, a folder keeps its colour: a new folder takes the first colour that no other folder has, and a folder that goes away frees its colour. A file at the top level is Meta, and a link that points at no file becomes a Missing node. When a vault has more than 13 top-level folders, the 13 with the most pages keep a colour of their own and the pages of the rest are Other.
+The first folder in a page's path gives the page its colour and its chip in the top bar. Each top-level folder that holds pages gets a colour of its own from a fixed palette, handed out in name order the first time the vault opens. After that a folder keeps its colour, from one run to the next: a new folder takes the first colour that no other folder has, and a folder that goes away frees its colour. A file at the top level is Meta, and a link that points at no file becomes a Missing node. When a vault has more than 13 top-level folders, the 13 with the most pages keep a colour of their own and the pages of the rest are Other.
 
 Frontmatter is optional. It is the block between a first line of `---` and the next `---` line. The app reads flat `key: value` lines and ignores every other key, `type` included:
 
@@ -128,7 +130,7 @@ The build includes both X11 and Wayland support. Install `noto-fonts` for arrows
 | click a node, or empty space | select it, or clear the selection |
 | `?` | show this list of keys. `?` works unless a text field has focus |
 
-The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does.
+The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. Each vault remembers which chips are off and whether Index links are on. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does.
 
 ## Command line
 

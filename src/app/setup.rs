@@ -12,10 +12,10 @@ use eframe::egui::{
 };
 
 use super::{
-    ACCENT, AtlasApp, BORDER, PANEL, Screenshot, ShotOutcome, Start, StartOptions, TEXT, TEXT_WEAK,
-    apply_theme, display_path, kind_color, paint_backdrop, paint_logo,
+    ACCENT, AtlasApp, BORDER, Opened, PANEL, Screenshot, ShotOutcome, Start, StartOptions, TEXT,
+    TEXT_WEAK, apply_theme, display_path, kind_color, paint_backdrop, paint_logo,
 };
-use crate::vault::{Kind, Slots, Vault};
+use crate::vault::Kind;
 use crate::{example, settings};
 
 pub(super) struct Root {
@@ -24,6 +24,8 @@ pub(super) struct Root {
     settings_file: Option<PathBuf>,
     /// Where each atlas records that the tour was seen. `None` offers no tour.
     tour_done: Option<PathBuf>,
+    /// The folder that keeps each vault's view file. `None` keeps no view.
+    views: Option<PathBuf>,
     screen: Screen,
 }
 
@@ -40,6 +42,7 @@ impl Root {
         outcome: ShotOutcome,
         settings_file: Option<PathBuf>,
         tour_done: Option<PathBuf>,
+        views: Option<PathBuf>,
     ) -> Root {
         apply_theme(ctx);
         let setup = |path: Option<&Path>, error, options: StartOptions| {
@@ -48,19 +51,19 @@ impl Root {
                 .map(|path| Screenshot::new(path, outcome.clone()));
             Screen::Setup(SetupScreen::new(path, error, screenshot))
         };
-        let atlas = |vault, options| {
+        let atlas = |opened, options| {
             Screen::Atlas(Box::new(AtlasApp::new(
                 ctx,
-                vault,
+                opened,
                 options,
                 outcome.clone(),
                 tour_done.clone(),
             )))
         };
         let screen = match start {
-            Start::Atlas(vault) => atlas(*vault, options),
-            Start::Saved(path) => match open_vault(&path) {
-                Ok(vault) => atlas(vault, options),
+            Start::Atlas(opened) => atlas(*opened, options),
+            Start::Saved(path) => match open_vault(&path, views.as_deref()) {
+                Ok(opened) => atlas(opened, options),
                 Err(error) => setup(Some(&path), Some(error), options),
             },
             Start::Setup { error } => setup(None, error, options),
@@ -68,6 +71,7 @@ impl Root {
         Root {
             settings_file,
             tour_done,
+            views,
             screen,
         }
     }
@@ -86,7 +90,10 @@ impl eframe::App for Root {
                 let settings_file = self.settings_file.as_deref();
                 let chosen = setup.ui(ui, settings_file);
                 let tour_done = self.tour_done.as_deref();
-                match chosen.map(|choice| open_choice(ui.ctx(), choice, settings_file, tour_done)) {
+                let views = self.views.as_deref();
+                let opened = chosen
+                    .map(|choice| open_choice(ui.ctx(), choice, settings_file, tour_done, views));
+                match opened {
                     Some(Ok(atlas)) => Some(Screen::Atlas(Box::new(atlas))),
                     Some(Err(error)) => {
                         setup.error = Some(error);
@@ -117,12 +124,13 @@ fn open_choice(
     choice: Choice,
     settings_file: Option<&Path>,
     tour_done: Option<&Path>,
+    views: Option<&Path>,
 ) -> Result<AtlasApp, String> {
-    let atlas = |vault| {
+    let atlas = |opened| {
         let tour_done = tour_done.map(Path::to_path_buf);
         AtlasApp::new(
             ctx,
-            vault,
+            opened,
             StartOptions::default(),
             Arc::default(),
             tour_done,
@@ -130,9 +138,12 @@ fn open_choice(
     };
     match choice {
         Choice::Folder(path) => {
-            let mut atlas = atlas(open_vault(&path)?);
-            if let Some(file) = settings_file {
-                atlas.notice = settings::write_saved(file, &path).err();
+            let mut atlas = atlas(open_vault(&path, views)?);
+            // Only on failure, so a view the atlas could not save stays reported.
+            if let Some(file) = settings_file
+                && let Err(err) = settings::write_saved(file, &path)
+            {
+                atlas.notice = Some(err);
             }
             Ok(atlas)
         }
@@ -143,13 +154,13 @@ fn open_choice(
             };
             example::write(&dir)
                 .map_err(|err| format!("cannot write the example to {}: {err}", dir.display()))?;
-            Ok(atlas(open_vault(&dir)?))
+            Ok(atlas(open_vault(&dir, views)?))
         }
     }
 }
 
-/// The folder at `path` as a vault, or one line saying why it is not one.
-fn open_vault(path: &Path) -> Result<Vault, String> {
+/// The folder at `path` as a vault with its view, or one line saying why it is not one.
+fn open_vault(path: &Path, views: Option<&Path>) -> Result<Opened, String> {
     let shown = path.display();
     match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => {}
@@ -159,12 +170,11 @@ fn open_vault(path: &Path) -> Result<Vault, String> {
         }
         Err(err) => return Err(format!("cannot read {shown}: {err}")),
     }
-    let vault =
-        Vault::load(path, &Slots::new()).map_err(|err| format!("cannot read {shown}: {err}"))?;
-    if vault.stats().pages == 0 {
+    let opened = super::open(path, views).map_err(|err| format!("cannot read {shown}: {err}"))?;
+    if opened.vault.stats().pages == 0 {
         return Err(format!("{shown} holds no .md file"));
     }
-    Ok(vault)
+    Ok(opened)
 }
 
 struct SetupScreen {

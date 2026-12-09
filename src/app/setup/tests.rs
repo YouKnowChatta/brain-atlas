@@ -5,13 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui::{DroppedFile, accesskit::Role, vec2};
+use eframe::egui::{DroppedFile, accesskit::Role, accesskit::Toggled, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::{Root, Screen};
-use crate::app::{Start, StartOptions};
-use crate::vault::{Slots, Vault};
+use crate::app::{Start, StartOptions, open};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vault");
 
@@ -23,16 +22,18 @@ fn temp_dir(test: &str) -> PathBuf {
 }
 
 fn root(start: Start, settings_file: &Path) -> Harness<'static, Root> {
-    build(start, Some(settings_file), None)
+    build(start, Some(settings_file), None, None)
 }
 
 fn build(
     start: Start,
     settings_file: Option<&Path>,
     tour_done: Option<&Path>,
+    views: Option<&Path>,
 ) -> Harness<'static, Root> {
     let settings_file = settings_file.map(Path::to_path_buf);
     let tour_done = tour_done.map(Path::to_path_buf);
+    let views = views.map(Path::to_path_buf);
     Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
         .with_max_steps(400)
@@ -44,8 +45,17 @@ fn build(
                 Arc::default(),
                 settings_file,
                 tour_done,
+                views,
             )
         })
+}
+
+/// Every file in the folder `views`.
+fn view_files(views: &Path) -> Vec<PathBuf> {
+    fs::read_dir(views)
+        .expect("views folder")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect()
 }
 
 fn on_setup(harness: &Harness<'_, Root>) -> bool {
@@ -226,8 +236,65 @@ fn example_button_opens_the_example_next_to_the_settings_and_does_not_remember_i
 }
 
 #[test]
+fn the_example_keeps_its_view_in_a_file_of_its_own() {
+    let dir = temp_dir("example-view");
+    let settings = dir.join("settings");
+    let views = settings.join("views");
+    let mut harness = build(
+        Start::Setup { error: None },
+        Some(&settings.join("vault.txt")),
+        None,
+        Some(&views),
+    );
+
+    harness.get_by_label("Try the example vault").click();
+    harness.run();
+
+    let files = view_files(&views);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let name = files[0].file_name().expect("file name").to_string_lossy();
+    let (hash, extension) = name.split_at(16);
+    assert!(
+        hash.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{name}"
+    );
+    assert_eq!(extension, ".txt");
+    assert_eq!(
+        fs::read_to_string(&files[0]).expect("view file"),
+        "color 0 decisions\ncolor 1 prefs\ncolor 2 principles\ncolor 3 projects\ncolor 4 system\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_saved_folder_opens_as_its_view_file_left_it() {
+    let dir = temp_dir("saved-view");
+    let views = dir.join("views");
+    let open = || {
+        build(
+            Start::Saved(PathBuf::from(FIXTURE)),
+            Some(&dir.join("vault.txt")),
+            None,
+            Some(&views),
+        )
+    };
+    drop(open());
+    let file = view_files(&views).remove(0);
+    let colours = fs::read_to_string(&file).expect("view file");
+    fs::write(&file, format!("hidden system\n{colours}")).expect("hide a chip");
+
+    let harness = open();
+    let system = harness.get_by_role_and_label(Role::CheckBox, "system");
+    assert_eq!(system.accesskit_node().toggled(), Some(Toggled::False));
+    let archive = harness.get_by_role_and_label(Role::CheckBox, "archive");
+    assert_eq!(archive.accesskit_node().toggled(), Some(Toggled::True));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn without_a_settings_folder_the_example_goes_in_the_temp_folder() {
-    let mut harness = build(Start::Setup { error: None }, None, None);
+    let mut harness = build(Start::Setup { error: None }, None, None, None);
 
     harness.get_by_label("Try the example vault").click();
     harness.run();
@@ -257,6 +324,7 @@ fn tour_starts_when_the_first_atlas_opens_and_not_once_it_was_seen() {
         Start::Setup { error: None },
         Some(&dir.join("vault.txt")),
         Some(&tour_done),
+        None,
     );
     assert!(!shows(&harness, "1 of 4"));
 
@@ -294,8 +362,8 @@ fn saved_folder_that_is_gone_opens_setup_saying_why() {
 #[test]
 fn clicking_the_status_bar_path_returns_to_setup_with_the_path_filled_in() {
     let dir = temp_dir("change");
-    let vault = Vault::load(Path::new(FIXTURE), &Slots::new()).expect("vault loads");
-    let mut harness = root(Start::Atlas(Box::new(vault)), &dir.join("vault.txt"));
+    let opened = open(Path::new(FIXTURE), None).expect("vault loads");
+    let mut harness = root(Start::Atlas(Box::new(opened)), &dir.join("vault.txt"));
     assert!(atlas_root(&harness).is_some());
 
     harness
