@@ -309,7 +309,7 @@ fn click_status_bar_path(harness: &mut Harness<'_, Root>) {
         .query_all_by_role(Role::Label)
         .find(|node| {
             node.value()
-                .is_some_and(|value| value.ends_with("tests/fixtures/vault"))
+                .is_some_and(|value| value.replace('\\', "/").ends_with("tests/fixtures/vault"))
         })
         .expect("status bar shows the vault path")
         .click();
@@ -370,7 +370,7 @@ fn clicking_the_status_bar_path_returns_to_setup_with_the_path_filled_in() {
         .query_all_by_role(Role::Label)
         .find(|node| {
             node.value()
-                .is_some_and(|value| value.ends_with("tests/fixtures/vault"))
+                .is_some_and(|value| value.replace('\\', "/").ends_with("tests/fixtures/vault"))
         })
         .expect("status bar shows the vault path")
         .click();

@@ -1606,7 +1606,7 @@ fn each_stop_dims_everything_but_its_own_region() {
         .query_all_by_role(Role::Label)
         .find(|node| {
             node.value()
-                .is_some_and(|value| value.ends_with("tests/fixtures/vault"))
+                .is_some_and(|value| value.replace('\\', "/").ends_with("tests/fixtures/vault"))
         })
         .expect("status bar shows the vault path")
         .rect()
