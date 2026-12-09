@@ -17,7 +17,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::overlay::{DIM, KEYS, Overlay, Stop};
 use super::{AtlasApp, StartOptions};
-use crate::vault::Vault;
+use crate::vault::{Slots, Vault};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vault");
 
@@ -36,7 +36,7 @@ fn build(
     options: StartOptions,
     tour_done: Option<&Path>,
 ) -> Harness<'static, AtlasApp> {
-    let vault = Vault::load(vault_dir).expect("vault loads");
+    let vault = Vault::load(vault_dir, &Slots::new()).expect("vault loads");
     let tour_done = tour_done.map(Path::to_path_buf);
     Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
@@ -1703,7 +1703,7 @@ fn enter_during_reload_does_not_open_a_different_page() {
     fs::remove_file(dir.join("system/epsilon.md")).expect("remove epsilon");
     let (tx, rx) = std::sync::mpsc::channel();
     harness.state_mut().reloads = Some(rx);
-    tx.send(Vault::load(&dir).expect("edited vault loads"))
+    tx.send(Vault::load(&dir, &Slots::new()).expect("edited vault loads"))
         .expect("queue a reload for the Enter frame");
     press(&mut harness, Key::Enter);
 
@@ -1722,12 +1722,12 @@ fn a_hidden_chip_stays_hidden_when_a_reload_adds_a_folder() {
         .click();
     harness.run();
 
-    // `aaa` sorts first, so every other folder moves one place down the kind table.
+    // Read without a prior, `aaa` takes the first slot and every other folder moves one along.
     fs::create_dir(dir.join("aaa")).expect("create aaa");
     fs::write(dir.join("aaa/new.md"), "").expect("write new");
     let (tx, rx) = std::sync::mpsc::channel();
     harness.state_mut().reloads = Some(rx);
-    tx.send(Vault::load(&dir).expect("vault loads"))
+    tx.send(Vault::load(&dir, &Slots::new()).expect("vault loads"))
         .expect("queue a reload");
     harness.run();
 
@@ -1736,6 +1736,54 @@ fn a_hidden_chip_stays_hidden_when_a_reload_adds_a_folder() {
     assert!(chips.contains(&("aaa".to_string(), true)), "{chips:?}");
     assert!(chips.contains(&("archive".to_string(), true)), "{chips:?}");
     assert!(!graph_paths(harness.state()).contains(&"system/gamma".to_string()));
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn a_folder_added_while_open_takes_a_free_colour_and_the_others_keep_theirs() {
+    let dir = vault_copy("reload-colours");
+    let mut harness = atlas(&dir, None);
+    // `aaa` sorts before every folder of the fixture.
+    fs::create_dir(dir.join("aaa")).expect("create aaa");
+    fs::write(dir.join("aaa/new.md"), "").expect("write new");
+    wait_for_reload(&mut harness, |app| {
+        app.vault.page_by_path("aaa/new").is_some()
+    });
+    harness.run();
+
+    let color = |path: &str| {
+        let app = harness.state();
+        app.vault
+            .page_by_path(path)
+            .expect("page exists")
+            .kind
+            .color()
+    };
+    // The first six colours of the palette: the fixture's five folders took the first five.
+    assert_eq!(color("archive/old"), [0xB3, 0x8B, 0xF7]);
+    assert_eq!(color("decisions/delta"), [0xF3, 0x7F, 0xB0]);
+    assert_eq!(color("prefs/beta"), [0x63, 0xD8, 0xA9]);
+    assert_eq!(color("projects/alpha"), [0xF4, 0xA2, 0x59]);
+    assert_eq!(color("system/gamma"), [0x5C, 0xB8, 0xF5]);
+    assert_eq!(color("aaa/new"), [0xE6, 0xD0, 0x5C]);
+    let chips: Vec<String> = toggled(&harness, Role::CheckBox)
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect();
+    assert_eq!(
+        chips,
+        [
+            "aaa",
+            "archive",
+            "decisions",
+            "prefs",
+            "projects",
+            "system",
+            "Meta",
+            "Missing"
+        ]
+    );
     drop(harness);
     remove_copy(&dir);
 }

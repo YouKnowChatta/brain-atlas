@@ -20,7 +20,7 @@ use crate::layout::{Layout, LayoutNode};
 use crate::placement;
 use crate::recent::{Heading, recent};
 use crate::search::{Hit, Query, SearchIndex};
-use crate::vault::{self, Kind, KindSet, LinkOrigin, MAX_KINDS, PageId, Vault};
+use crate::vault::{self, Kind, KindSet, LinkOrigin, MAX_KINDS, PageId, Slots, Vault};
 
 mod overlay;
 mod recent;
@@ -439,7 +439,7 @@ impl AtlasApp {
             .map(|path| Screenshot::new(path, outcome));
         let reloads = screenshot
             .is_none()
-            .then(|| spawn_watcher(vault.root.clone(), ctx.clone()));
+            .then(|| spawn_watcher(vault.root.clone(), vault.kinds.slots(), ctx.clone()));
         let mut app = AtlasApp {
             index: SearchIndex::new(&vault),
             graph: Graph::new(),
@@ -2008,8 +2008,9 @@ fn apply_theme(ctx: &egui::Context) {
 }
 
 /// Poll the vault every couple of seconds; on any change re-parse it whole and hand the UI an
-/// owned snapshot. Nothing mutable is shared with the UI thread.
-fn spawn_watcher(root: PathBuf, ctx: egui::Context) -> Receiver<Vault> {
+/// owned snapshot. Nothing mutable is shared with the UI thread. Each read keeps the slots of
+/// the one before, starting from `slots`, so no folder changes colour while the app runs.
+fn spawn_watcher(root: PathBuf, mut slots: Slots, ctx: egui::Context) -> Receiver<Vault> {
     let (tx, rx) = mpsc::channel();
     let spawned = thread::Builder::new()
         .name("vault-watch".into())
@@ -2022,7 +2023,8 @@ fn spawn_watcher(root: PathBuf, ctx: egui::Context) -> Receiver<Vault> {
                     continue;
                 }
                 last = now;
-                if let Ok(vault) = Vault::load(&root) {
+                if let Ok(vault) = Vault::load(&root, &slots) {
+                    slots = vault.kinds.slots();
                     if tx.send(vault).is_err() {
                         return;
                     }

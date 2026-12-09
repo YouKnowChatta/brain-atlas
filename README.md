@@ -49,7 +49,7 @@ Any folder of markdown with `[[wikilinks]]` works. A vault's colours come from i
 
 A vault is a folder of `.md` files, nested as deep as you like. Folders whose names start with a dot, such as `.git` or `.obsidian`, are skipped.
 
-The first folder in a page's path gives the page its colour and its chip in the top bar. Each top-level folder that holds pages gets a colour of its own from a fixed palette, handed out in name order. A file at the top level is Meta, and a link that points at no file becomes a Missing node. When a vault has more than 13 top-level folders, the 13 with the most pages keep a colour of their own and the pages of the rest are Other.
+The first folder in a page's path gives the page its colour and its chip in the top bar. Each top-level folder that holds pages gets a colour of its own from a fixed palette, handed out in name order when the vault opens. While the app runs, a folder keeps its colour: a new folder takes the first colour that no other folder has, and a folder that goes away frees its colour. A file at the top level is Meta, and a link that points at no file becomes a Missing node. When a vault has more than 13 top-level folders, the 13 with the most pages keep a colour of their own and the pages of the rest are Other.
 
 Frontmatter is optional. It is the block between a first line of `---` and the next `---` line. The app reads flat `key: value` lines and ignores every other key, `type` included:
 
@@ -177,7 +177,6 @@ Measured on one desktop with a 112-page vault, the release exe is about 6 MB. St
 Some limits I know about:
 
 - It only reads. There is no editing, and it never writes into the vault.
-- A folder's colour comes from its place in name order, so a new folder can change the colours of the folders that sort after it.
 - The frontmatter reader understands flat `key: value` lines and nothing nested.
 - On Linux, **Open file** hands the path to `xdg-open`. I have not tried that on a Linux desktop.
 - There is no folder dialog on the setup screen. You drop the folder or paste its path.

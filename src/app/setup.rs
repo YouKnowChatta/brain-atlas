@@ -15,7 +15,7 @@ use super::{
     ACCENT, AtlasApp, BORDER, PANEL, Screenshot, ShotOutcome, Start, StartOptions, TEXT, TEXT_WEAK,
     apply_theme, display_path, kind_color, paint_backdrop, paint_logo,
 };
-use crate::vault::{Kind, Vault};
+use crate::vault::{Kind, Slots, Vault};
 use crate::{example, settings};
 
 pub(super) struct Root {
@@ -159,7 +159,8 @@ fn open_vault(path: &Path) -> Result<Vault, String> {
         }
         Err(err) => return Err(format!("cannot read {shown}: {err}")),
     }
-    let vault = Vault::load(path).map_err(|err| format!("cannot read {shown}: {err}"))?;
+    let vault =
+        Vault::load(path, &Slots::new()).map_err(|err| format!("cannot read {shown}: {err}"))?;
     if vault.stats().pages == 0 {
         return Err(format!("{shown} holds no .md file"));
     }

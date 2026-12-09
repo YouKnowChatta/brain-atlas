@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use brain_atlas::vault::{Kind, KindSet, LinkOrigin, Stats, Vault, plain_line};
+use brain_atlas::vault::{Kind, KindSet, Kinds, LinkOrigin, Slots, Stats, Vault, plain_line};
 
 fn fixture() -> Vault {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault");
-    Vault::load(&root).expect("fixture vault loads")
+    Vault::load(&root, &Slots::new()).expect("fixture vault loads")
 }
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -99,7 +99,7 @@ fn quoted_fences_indented_blocks_and_wrapped_code_spans_hold_no_links() {
     )
     .unwrap();
     fs::write(dir.join("target.md"), "").unwrap();
-    let vault = Vault::load(&dir).expect("vault loads");
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(
@@ -118,7 +118,7 @@ fn embeds_and_footnotes_hold_links() {
     .unwrap();
     fs::write(dir.join("target.md"), "").unwrap();
     fs::write(dir.join("other.md"), "").unwrap();
-    let vault = Vault::load(&dir).expect("vault loads");
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(
@@ -139,7 +139,7 @@ fn escaped_pipe_in_a_table_separates_target_and_label() {
     )
     .unwrap();
     fs::write(dir.join("target.md"), "").unwrap();
-    let vault = Vault::load(&dir).expect("vault loads");
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(
@@ -162,7 +162,7 @@ fn repeated_aliases_for_one_page_still_resolve() {
     .unwrap();
     fs::write(dir.join("dinner.md"), "---\naliases: [shared]\n---\n").unwrap();
     fs::write(dir.join("today.md"), "[[Meal]] [[MEAL]] [[shared]]\n").unwrap();
-    let vault = Vault::load(&dir).expect("vault loads");
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(vault.stats().links, 2);
@@ -217,18 +217,14 @@ fn kind_comes_from_the_top_level_folder() {
     assert_eq!(label("nowhere"), "Missing");
 }
 
-fn labels(vault: &Vault) -> Vec<&str> {
-    vault
-        .kinds
-        .iter()
-        .map(|kind| vault.kinds.label(kind))
-        .collect()
+fn labels(kinds: &Kinds) -> Vec<&str> {
+    kinds.iter().map(|kind| kinds.label(kind)).collect()
 }
 
 #[test]
 fn kinds_are_the_folders_in_name_order_then_the_fixed_three() {
     assert_eq!(
-        labels(&fixture()),
+        labels(&fixture().kinds),
         [
             "archive",
             "decisions",
@@ -253,7 +249,7 @@ fn folders_take_the_palette_in_name_order() {
         fs::create_dir(dir.join(folder)).unwrap();
         fs::write(dir.join(folder).join("page.md"), "").unwrap();
     }
-    let vault = Vault::load(&dir).expect("vault loads");
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     // Byte order puts capitals first: Attic, mid, zoo.
@@ -265,7 +261,7 @@ fn folders_take_the_palette_in_name_order() {
 #[test]
 fn the_example_vault_keeps_its_five_colours() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/vault");
-    let vault = Vault::load(&root).expect("example vault loads");
+    let vault = Vault::load(&root, &Slots::new()).expect("example vault loads");
     assert_eq!(color_of(&vault, "projects/printer"), [0xF4, 0xA2, 0x59]);
     assert_eq!(color_of(&vault, "system/atlas"), [0x5C, 0xB8, 0xF5]);
     assert_eq!(
@@ -293,11 +289,11 @@ fn only_the_thirteen_fullest_folders_get_a_kind() {
             fs::write(folder.join(format!("p{page}.md")), "").unwrap();
         }
     }
-    let vault = Vault::load(&dir).expect("vault loads");
+    let vault = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(
-        labels(&vault),
+        labels(&vault.kinds),
         [
             "f01", "f02", "f03", "f04", "f06", "f07", "f08", "f09", "f10", "f11", "f12", "f13",
             "f14", "Meta", "Other", "Missing"
@@ -305,6 +301,76 @@ fn only_the_thirteen_fullest_folders_get_a_kind() {
     );
     assert_eq!(vault.page_by_path("f05/p0").unwrap().kind, Kind::OTHER);
     assert_eq!(vault.page_by_path("f15/p1").unwrap().kind, Kind::OTHER);
+}
+
+/// A folder-to-slot map from literal pairs.
+fn slots(pairs: &[(&str, u8)]) -> Slots {
+    pairs
+        .iter()
+        .map(|&(name, slot)| (name.to_string(), Kind::folder(slot).expect("a folder slot")))
+        .collect()
+}
+
+#[test]
+fn without_a_prior_folders_take_the_slots_in_name_order() {
+    let kinds = Kinds::assign(["zoo", "Attic", "mid"], &Slots::new());
+    assert_eq!(
+        kinds.slots(),
+        slots(&[("Attic", 0), ("mid", 1), ("zoo", 2)])
+    );
+}
+
+#[test]
+fn a_folder_keeps_its_prior_slot_and_the_rest_fill_the_lowest_free_ones_in_name_order() {
+    let kinds = Kinds::assign(["a", "b", "c", "d"], &slots(&[("c", 0), ("a", 2)]));
+    assert_eq!(
+        kinds.slots(),
+        slots(&[("a", 2), ("b", 1), ("c", 0), ("d", 3)])
+    );
+}
+
+#[test]
+fn a_folder_gone_from_the_vault_drops_out_and_frees_its_slot() {
+    let kinds = Kinds::assign(["b", "new"], &slots(&[("a", 0), ("b", 1)]));
+    assert_eq!(kinds.slots(), slots(&[("b", 1), ("new", 0)]));
+}
+
+#[test]
+fn of_two_folders_with_the_same_prior_slot_the_first_by_name_keeps_it() {
+    let kinds = Kinds::assign(["x", "y"], &slots(&[("x", 3), ("y", 3)]));
+    assert_eq!(kinds.slots(), slots(&[("x", 3), ("y", 0)]));
+}
+
+#[test]
+fn chips_stay_in_name_order_whatever_the_slots() {
+    let kinds = Kinds::assign(["a", "b", "c"], &slots(&[("c", 0), ("b", 1), ("a", 2)]));
+    assert_eq!(labels(&kinds), ["a", "b", "c", "Meta", "Other", "Missing"]);
+}
+
+#[test]
+fn thirteen_slots_hold_folders() {
+    assert!(Kind::folder(12).is_some());
+    assert_eq!(Kind::folder(13), None);
+}
+
+#[test]
+fn a_load_with_the_last_slots_keeps_each_colour_and_gives_a_new_folder_a_free_one() {
+    let before = fixture();
+    let dir = temp_dir("prior");
+    for folder in ["aaa", "archive", "decisions", "prefs", "projects", "system"] {
+        fs::create_dir(dir.join(folder)).unwrap();
+        fs::write(dir.join(folder).join("page.md"), "").unwrap();
+    }
+    let after = Vault::load(&dir, &before.kinds.slots()).expect("vault loads");
+    let _ = fs::remove_dir_all(&dir);
+
+    // The fixture's five folders took the first five colours; `aaa` gets the sixth.
+    assert_eq!(color_of(&after, "archive/page"), [0xB3, 0x8B, 0xF7]);
+    assert_eq!(color_of(&after, "decisions/page"), [0xF3, 0x7F, 0xB0]);
+    assert_eq!(color_of(&after, "prefs/page"), [0x63, 0xD8, 0xA9]);
+    assert_eq!(color_of(&after, "projects/page"), [0xF4, 0xA2, 0x59]);
+    assert_eq!(color_of(&after, "system/page"), [0x5C, 0xB8, 0xF5]);
+    assert_eq!(color_of(&after, "aaa/page"), [0xE6, 0xD0, 0x5C]);
 }
 
 #[test]
@@ -320,7 +386,7 @@ fn hidden_kinds_carry_over_to_a_reload_by_folder_name() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     }
-    let after = Vault::load(&dir).expect("vault loads");
+    let after = Vault::load(&dir, &Slots::new()).expect("vault loads");
     let _ = fs::remove_dir_all(&dir);
 
     let kind = |vault: &Vault, path: &str| vault.page_by_path(path).unwrap().kind;
@@ -352,7 +418,7 @@ fn a_page_has_its_markdown_file_and_a_ghost_has_none() {
 #[test]
 fn missing_vault_is_an_error() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-such-vault");
-    assert!(Vault::load(&root).is_err());
+    assert!(Vault::load(&root, &Slots::new()).is_err());
 }
 
 #[cfg(unix)]
@@ -366,7 +432,7 @@ fn markdown_symlinks_are_loaded_only_if_they_point_to_files() {
     symlink("notes/target.md", dir.join("linked.md")).unwrap();
     symlink("notes", dir.join("folder.md")).unwrap();
     symlink("gone", dir.join("dangling.md")).unwrap();
-    let loaded = Vault::load(&dir);
+    let loaded = Vault::load(&dir, &Slots::new());
     let _ = fs::remove_dir_all(&dir);
 
     let vault = loaded.expect("vault loads");

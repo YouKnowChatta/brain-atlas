@@ -27,8 +27,9 @@ const FOLDER_KINDS: usize = 13;
 /// How many kinds a vault can have.
 pub const MAX_KINDS: usize = FOLDER_KINDS + 3;
 
-/// By kind: the folder colours, which folders take in name order, then Meta, Other and Missing.
-/// The first five land on the example vault's five folders.
+/// By kind: the folder colours by palette slot, then Meta, Other and Missing. Without a prior,
+/// folders take the slots in name order, so the first five land on the example vault's five
+/// folders.
 #[rustfmt::skip]
 const COLORS: [[u8; 3]; MAX_KINDS] = [
     [0xB3, 0x8B, 0xF7], [0xF3, 0x7F, 0xB0], [0x63, 0xD8, 0xA9], [0xF4, 0xA2, 0x59],
@@ -39,7 +40,7 @@ const COLORS: [[u8; 3]; MAX_KINDS] = [
 ];
 
 /// What a page is: one of the vault's top-level folders, or Meta, Other or Missing. A folder
-/// kind is an index into its vault's `Kinds`, so it names a folder only next to that vault.
+/// kind is its folder's palette slot, so it names a folder only next to its vault's `Kinds`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Kind(u8);
 
@@ -51,6 +52,11 @@ impl Kind {
     /// A ghost for a link that points at no file.
     pub const MISSING: Kind = Kind(FOLDER_KINDS as u8 + 2);
 
+    /// The folder kind in palette slot `slot`; `None` past the last folder slot.
+    pub fn folder(slot: u8) -> Option<Kind> {
+        (usize::from(slot) < FOLDER_KINDS).then_some(Kind(slot))
+    }
+
     pub fn index(self) -> usize {
         self.0 as usize
     }
@@ -60,16 +66,20 @@ impl Kind {
     }
 }
 
-/// The kinds of one vault: one for each top-level folder that holds pages, in name order,
-/// then Meta, Other and Missing. When there are more than `FOLDER_KINDS` folders, those with
-/// the most pages keep a kind and the rest are Other.
-#[derive(Clone, Debug)]
+/// Each folder's palette slot, by folder name.
+pub type Slots = BTreeMap<String, Kind>;
+
+/// The kinds of one vault: a palette slot for each top-level folder that holds pages, then
+/// Meta, Other and Missing. When there are more than `FOLDER_KINDS` folders, those with the
+/// most pages get a kind and the rest are Other.
+#[derive(Clone, Debug, Default)]
 pub struct Kinds {
-    folders: Vec<String>,
+    /// The folder in each palette slot; `None` while the slot is free.
+    folders: [Option<String>; FOLDER_KINDS],
 }
 
 impl Kinds {
-    fn new<'a>(rel_paths: impl Iterator<Item = &'a str>) -> Kinds {
+    fn new<'a>(rel_paths: impl Iterator<Item = &'a str>, prior: &Slots) -> Kinds {
         let mut pages: BTreeMap<&str, usize> = BTreeMap::new();
         for (folder, _) in rel_paths.filter_map(|rel_path| rel_path.split_once('/')) {
             *pages.entry(folder).or_default() += 1;
@@ -78,9 +88,44 @@ impl Kinds {
         // Stable, so of two folders with as many pages the one first by name stays.
         folders.sort_by_key(|&(_, count)| Reverse(count));
         folders.truncate(FOLDER_KINDS);
-        let mut folders: Vec<String> = folders.into_iter().map(|(name, _)| name.into()).collect();
-        folders.sort();
-        Kinds { folders }
+        Kinds::assign(folders.into_iter().map(|(name, _)| name), prior)
+    }
+
+    /// Palette slots for `folders`, the folders that get a kind. Each keeps its slot in `prior`
+    /// unless a folder before it by name took that slot first; the rest take the lowest free
+    /// slots, in name order. A folder of `prior` that is not in `folders` drops out.
+    pub fn assign<'a>(folders: impl IntoIterator<Item = &'a str>, prior: &Slots) -> Kinds {
+        let mut folders: Vec<&str> = folders.into_iter().collect();
+        folders.sort_unstable();
+        let mut kinds = Kinds::default();
+        let mut rest = Vec::new();
+        for name in folders {
+            let kept = prior
+                .get(name)
+                .and_then(|kind| kinds.folders.get_mut(kind.index()))
+                .filter(|slot| slot.is_none());
+            match kept {
+                Some(slot) => *slot = Some(name.to_string()),
+                None => rest.push(name),
+            }
+        }
+        for name in rest {
+            if let Some(slot) = kinds.folders.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(name.to_string());
+            }
+        }
+        kinds
+    }
+
+    /// The prior that gives the next load of this vault the same colours.
+    pub fn slots(&self) -> Slots {
+        let mut slots = Slots::new();
+        for (name, slot) in self.folders.iter().zip(0..) {
+            if let Some(name) = name {
+                slots.insert(name.clone(), Kind(slot));
+            }
+        }
+        slots
     }
 
     fn of(&self, rel_path: &str) -> Kind {
@@ -91,14 +136,18 @@ impl Kinds {
     }
 
     fn folder(&self, name: &str) -> Option<Kind> {
-        let index = self.folders.iter().position(|folder| folder == name)?;
-        Some(Kind(index as u8))
+        let slot = self
+            .folders
+            .iter()
+            .position(|folder| folder.as_deref() == Some(name))?;
+        Some(Kind(slot as u8))
     }
 
-    /// Every kind this vault can have, in the order the filter chips show them.
+    /// Every kind this vault can have, in the order the filter chips show them: the folders by
+    /// name, then Meta, Other and Missing.
     pub fn iter(&self) -> impl Iterator<Item = Kind> + use<> {
-        (0..self.folders.len() as u8)
-            .map(Kind)
+        self.slots()
+            .into_values()
             .chain([Kind::META, Kind::OTHER, Kind::MISSING])
     }
 
@@ -108,7 +157,7 @@ impl Kinds {
             Kind::META => "Meta",
             Kind::OTHER => "Other",
             Kind::MISSING => "Missing",
-            Kind(index) => &self.folders[index as usize],
+            Kind(slot) => self.folders[slot as usize].as_deref().unwrap_or_default(),
         }
     }
 
@@ -118,8 +167,8 @@ impl Kinds {
         let mut carried = KindSet::ALL;
         for kind in self.iter() {
             let before = match self.folders.get(kind.index()) {
-                Some(name) => old.folder(name),
-                None => Some(kind),
+                Some(Some(name)) => old.folder(name),
+                _ => Some(kind),
             };
             if before.is_some_and(|before| !shown.contains(before)) {
                 carried.toggle(kind);
@@ -210,12 +259,14 @@ pub struct Vault {
 }
 
 impl Vault {
-    pub fn load(root: &Path) -> io::Result<Vault> {
+    /// Read the vault at `root`. Its folders keep the palette slots `prior` gives them, as
+    /// `Kinds::assign` allows.
+    pub fn load(root: &Path, prior: &Slots) -> io::Result<Vault> {
         let mut files = Vec::new();
         collect_markdown(root, root, &mut files)?;
         files.sort();
 
-        let kinds = Kinds::new(files.iter().map(|(rel_path, _)| rel_path.as_str()));
+        let kinds = Kinds::new(files.iter().map(|(rel_path, _)| rel_path.as_str()), prior);
         let mut pages = Vec::with_capacity(files.len());
         for (rel_path, path) in files {
             let bytes = match fs::read(&path) {

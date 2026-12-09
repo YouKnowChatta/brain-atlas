@@ -7,11 +7,11 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use brain_atlas::search::{MatchedLine, Query, SearchIndex};
-use brain_atlas::vault::{Kind, KindSet, Vault};
+use brain_atlas::vault::{Kind, KindSet, Slots, Vault};
 
 fn fixture() -> Vault {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault");
-    Vault::load(&root).expect("fixture vault loads")
+    Vault::load(&root, &Slots::new()).expect("fixture vault loads")
 }
 
 fn hit_paths(vault: &Vault, query: &str, kinds: KindSet) -> Vec<String> {

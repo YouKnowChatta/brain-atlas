@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use brain_atlas::app::{self, Start, StartOptions};
 use brain_atlas::settings::{self, VaultChoice};
-use brain_atlas::vault::Vault;
+use brain_atlas::vault::{Slots, Vault};
 
 const USAGE: &str = "\
 usage: brain-atlas [VAULT_DIR] [--select <page>] [--query <text>] [--check] [--screenshot <png>]
@@ -132,7 +132,7 @@ fn usage_error(message: &str) -> ExitCode {
 }
 
 fn load_vault(path: &Path) -> Result<Vault, ExitCode> {
-    Vault::load(path).map_err(|err| {
+    Vault::load(path, &Slots::new()).map_err(|err| {
         attach_parent_console();
         eprintln!("brain-atlas: cannot read vault {}: {err}", path.display());
         ExitCode::FAILURE

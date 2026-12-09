@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
 use brain_atlas::recent::{Group, Heading, recent};
-use brain_atlas::vault::Vault;
+use brain_atlas::vault::{Slots, Vault};
 
 fn fixture() -> Vault {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault");
-    Vault::load(&root).expect("fixture vault loads")
+    Vault::load(&root, &Slots::new()).expect("fixture vault loads")
 }
 
 fn paths(vault: &Vault, groups: &[Group]) -> Vec<(Heading, Vec<String>)> {

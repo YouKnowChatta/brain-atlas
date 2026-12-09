@@ -11,7 +11,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::{Root, Screen};
 use crate::app::{Start, StartOptions};
-use crate::vault::Vault;
+use crate::vault::{Slots, Vault};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vault");
 
@@ -294,7 +294,7 @@ fn saved_folder_that_is_gone_opens_setup_saying_why() {
 #[test]
 fn clicking_the_status_bar_path_returns_to_setup_with_the_path_filled_in() {
     let dir = temp_dir("change");
-    let vault = Vault::load(Path::new(FIXTURE)).expect("vault loads");
+    let vault = Vault::load(Path::new(FIXTURE), &Slots::new()).expect("vault loads");
     let mut harness = root(Start::Atlas(Box::new(vault)), &dir.join("vault.txt"));
     assert!(atlas_root(&harness).is_some());
 
