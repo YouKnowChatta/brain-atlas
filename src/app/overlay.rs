@@ -20,9 +20,9 @@ const GAP: f32 = 14.0;
 const SHEET_WIDTH: f32 = 700.0;
 
 /// Every key, in the words of the README's Keys table.
-pub(super) const KEYS: [(&str, &str); 12] = [
+pub(super) const KEYS: [(&str, &str); 13] = [
     (
-        "Ctrl K or /",
+        "Ctrl K, Ctrl F or /",
         "focus the search box. / and F work unless a text field has focus",
     ),
     ("Up, Down, Enter", "move through the results and open one"),
@@ -32,7 +32,7 @@ pub(super) const KEYS: [(&str, &str); 12] = [
     ),
     (
         "Esc",
-        "clear the search. Pressed again, clear the selection, then close the list of broken links",
+        "clear the search, then close the page, then close the list",
     ),
     ("F", "fit the whole graph in view"),
     (
@@ -47,9 +47,12 @@ pub(super) const KEYS: [(&str, &str); 12] = [
         "select it, or clear the selection",
     ),
     (
-        "click the unresolved count in the status bar",
-        "list the broken links in the side panel. Click a row to open its page, or the count \
-         again to close the list",
+        "Shift-click a chip",
+        "show only that group. Show all restores every group",
+    ),
+    (
+        "click the unresolved or unlinked count",
+        "list broken links or unlinked pages. Click a row to open its page",
     ),
     (
         "?",
@@ -201,9 +204,10 @@ impl AtlasApp {
                 || i.consume_key(Modifiers::NONE, Key::Questionmark)
         });
         let screen = ctx.content_rect();
+        let inset = ((screen.height() - 560.0) * 0.5).clamp(8.0, 80.0);
         let sheet = Rect::from_min_size(
-            pos2(screen.center().x - SHEET_WIDTH / 2.0, screen.top() + 80.0),
-            vec2(SHEET_WIDTH, screen.height() - 160.0),
+            pos2(screen.center().x - SHEET_WIDTH / 2.0, screen.top() + inset),
+            vec2(SHEET_WIDTH, screen.height() - 2.0 * inset),
         );
         let mut tour = false;
         let beside = cover(ctx, None, |ui| {

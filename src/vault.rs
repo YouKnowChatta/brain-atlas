@@ -360,6 +360,10 @@ impl Vault {
     }
 
     pub fn stats(&self) -> Stats {
+        self.stats_and_unlinked().0
+    }
+
+    pub(crate) fn stats_and_unlinked(&self) -> (Stats, Vec<PageId>) {
         let mut has_body_link = vec![false; self.pages.len()];
         let mut stats = Stats::default();
         for link in &self.links {
@@ -375,13 +379,15 @@ impl Vault {
                 stats.unresolved += 1;
             }
         }
+        let mut unlinked = Vec::new();
         for page in self.pages.iter().filter(|page| page.kind != Kind::MISSING) {
             stats.pages += 1;
             if !has_body_link[page.id.index()] {
-                stats.orphans += 1;
+                unlinked.push(page.id);
             }
         }
-        stats
+        stats.orphans = unlinked.len();
+        (stats, unlinked)
     }
 
     /// Each broken link as (source page, target as written).

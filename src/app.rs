@@ -348,7 +348,7 @@ impl SearchState {
                 }));
             }
         } else {
-            self.hits = index.search(&self.query, kinds);
+            self.hits = index.search_with_line_limit(&self.query, kinds, SEARCH_ROWS_SHOWN);
         }
         self.cursor = 0;
         self.matched = vec![false; vault.pages.len()];
@@ -420,6 +420,8 @@ struct Screenshot {
 struct AtlasApp {
     vault: Vault,
     index: SearchIndex,
+    stats: vault::Stats,
+    unlinked: Vec<PageId>,
     graph: Graph,
     camera: Camera,
     camera_placed: bool,
@@ -476,8 +478,11 @@ impl AtlasApp {
         let reloads = screenshot
             .is_none()
             .then(|| spawn_watcher(vault.root.clone(), vault.kinds.slots(), ctx.clone()));
+        let (stats, unlinked) = vault.stats_and_unlinked();
         let mut app = AtlasApp {
             index: SearchIndex::new(&vault),
+            stats,
+            unlinked,
             graph: Graph::new(),
             camera: Camera {
                 view: View {
@@ -547,6 +552,7 @@ impl AtlasApp {
         self.kinds = vault.kinds.carry(&self.vault.kinds, self.kinds);
         self.vault = vault;
         self.index = SearchIndex::new(&self.vault);
+        (self.stats, self.unlinked) = self.vault.stats_and_unlinked();
         self.selected = selected_path
             .and_then(|path| self.vault.page_by_path(&path))
             .map(|page| page.id);
@@ -644,10 +650,17 @@ impl AtlasApp {
         }
     }
 
+    fn clear_search(&mut self, ctx: &egui::Context) {
+        self.search.query.clear();
+        self.search.open = false;
+        ctx.memory_mut(|m| m.surrender_focus(search_id()));
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context, now: f64) {
         let text_focused = ctx.text_edit_focused();
-        let (ctrl_k, slash, fit, escape, up, down, enter) = ctx.input_mut(|i| {
-            let ctrl_k = i.consume_key(Modifiers::COMMAND, Key::K);
+        let (focus_search, slash, fit, escape, up, down, enter) = ctx.input_mut(|i| {
+            let focus_search = i.consume_key(Modifiers::COMMAND, Key::K)
+                || i.consume_key(Modifiers::COMMAND, Key::F);
             let slash = !text_focused && i.consume_key(Modifiers::NONE, Key::Slash);
             if slash {
                 i.events
@@ -659,7 +672,7 @@ impl AtlasApp {
             let up = navigating && i.consume_key(Modifiers::NONE, Key::ArrowUp);
             let down = navigating && i.consume_key(Modifiers::NONE, Key::ArrowDown);
             let enter = navigating && i.consume_key(Modifiers::NONE, Key::Enter);
-            (ctrl_k, slash, fit, escape, up, down, enter)
+            (focus_search, slash, fit, escape, up, down, enter)
         });
         let (back, forward) = ctx.input_mut(|i| {
             (
@@ -681,7 +694,7 @@ impl AtlasApp {
             self.notice = open_file(&file).err();
         }
 
-        if ctrl_k || slash {
+        if focus_search || slash {
             self.focus_search = true;
             self.search.open = true;
         }
@@ -690,9 +703,7 @@ impl AtlasApp {
         }
         if escape {
             if self.search.open || self.search.is_active() {
-                self.search.query.clear();
-                self.search.open = false;
-                ctx.memory_mut(|m| m.surrender_focus(search_id()));
+                self.clear_search(ctx);
             } else if self.selected.is_some() {
                 self.selected = None;
             } else {
@@ -717,15 +728,16 @@ impl AtlasApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) -> Rect {
         let mut search_rect = Rect::NOTHING;
         egui::Panel::top("top-bar")
-            .exact_size(58.0)
+            .default_size(58.0)
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
-                    .inner_margin(Margin::symmetric(16, 0))
+                    .inner_margin(Margin::symmetric(16, 11))
                     .stroke(Stroke::new(1.0, BORDER)),
             )
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
+                ui.spacing_mut().interact_size.y = 34.0;
+                ui.horizontal_wrapped(|ui| {
                     paint_logo(ui);
                     ui.label(
                         egui::RichText::new("Brain Atlas")
@@ -737,19 +749,17 @@ impl AtlasApp {
                     search_rect = self.search_box(ui);
                     ui.add_space(14.0);
                     self.kind_chips(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.show_index_links {
-                            "Index links shown"
-                        } else {
-                            "Index links hidden"
-                        };
-                        if toggle_pill(ui, label, self.show_index_links).clicked() {
-                            self.show_index_links = !self.show_index_links;
-                            self.graph
-                                .rebuild(&self.vault, self.kinds, self.show_index_links);
-                            self.save_view();
-                        }
-                    });
+                    let label = if self.show_index_links {
+                        "Index links shown"
+                    } else {
+                        "Index links hidden"
+                    };
+                    if toggle_pill(ui, label, self.show_index_links).clicked() {
+                        self.show_index_links = !self.show_index_links;
+                        self.graph
+                            .rebuild(&self.vault, self.kinds, self.show_index_links);
+                        self.save_view();
+                    }
                 });
             });
         search_rect
@@ -769,6 +779,7 @@ impl AtlasApp {
             .corner_radius(CornerRadius::same(9))
             .inner_margin(Margin::symmetric(10, 6));
         let inner = frame.show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 20.0;
             ui.horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 paint_search_icon(ui.painter(), icon.center(), TEXT_WEAK);
@@ -786,12 +797,20 @@ impl AtlasApp {
                 if response.changed() || response.gained_focus() {
                     self.search.open = true;
                 }
-                ui.label(
-                    egui::RichText::new("Ctrl K")
+                let action_size = vec2(54.0, 20.0);
+                if self.search.query.is_empty() {
+                    let hint = egui::RichText::new("Ctrl K")
                         .size(11.0)
                         .color(TEXT_WEAK)
-                        .monospace(),
-                );
+                        .monospace();
+                    ui.add_sized(action_size, egui::Label::new(hint));
+                } else if ui
+                    .add_sized(action_size, egui::Button::new("Clear").small())
+                    .on_hover_text("Clear search (Esc)")
+                    .clicked()
+                {
+                    self.clear_search(ui.ctx());
+                }
             });
         });
         inner.response.rect
@@ -806,7 +825,16 @@ impl AtlasApp {
             let on = self.kinds.contains(kind);
             if kind_chip(ui, kind, self.vault.kinds.label(kind), count, on).clicked() {
                 let mut kinds = self.kinds;
-                kinds.toggle(kind);
+                if ui.input(|i| i.modifiers.shift) {
+                    kinds = KindSet::ALL;
+                    for other in self.vault.kinds.iter() {
+                        if other != kind && self.kind_counts[other.index()] > 0 {
+                            kinds.toggle(other);
+                        }
+                    }
+                } else {
+                    kinds.toggle(kind);
+                }
                 self.set_kinds(kinds);
             }
         }
@@ -814,7 +842,7 @@ impl AtlasApp {
 
     /// Returns where the folder path is.
     fn status_bar(&mut self, ui: &mut egui::Ui) -> Rect {
-        let stats = self.vault.stats();
+        let stats = self.stats;
         let mut folder = Rect::NOTHING;
         egui::Panel::bottom("status")
             .exact_size(28.0)
@@ -830,31 +858,36 @@ impl AtlasApp {
                     ui.label(weak(format!("{} pages", stats.pages)));
                     ui.label(weak("·".into()));
                     ui.label(weak(format!("{} links", stats.links)));
-                    ui.label(weak("·".into()));
-                    let unresolved_color = if stats.unresolved > 0 {
-                        kind_color(Kind::MISSING)
-                    } else {
-                        TEXT_WEAK
-                    };
-                    let unresolved =
-                        egui::RichText::new(format!("{} unresolved", stats.unresolved))
-                            .size(12.0)
-                            .color(unresolved_color);
-                    if stats.unresolved == 0 {
-                        ui.label(unresolved);
-                    } else if ui
-                        .add(egui::Label::new(unresolved).sense(Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Show or hide the broken links")
-                        .clicked()
-                    {
-                        let listed = self.selected.is_none() && self.listing == Listing::Unresolved;
-                        self.selected = None;
-                        self.listing = if listed {
-                            Listing::Recent
-                        } else {
-                            Listing::Unresolved
-                        };
+                    for (listing, count, label, color, hint) in [
+                        (
+                            Listing::Unresolved,
+                            stats.unresolved,
+                            "unresolved",
+                            kind_color(Kind::MISSING),
+                            "Show or hide the broken links",
+                        ),
+                        (
+                            Listing::Unlinked,
+                            stats.orphans,
+                            "unlinked",
+                            ACCENT,
+                            "Pages with no links in or out, ignoring index links",
+                        ),
+                    ] {
+                        ui.label(weak("·".into()));
+                        let text = weak(format!("{count} {label}"));
+                        if count == 0 {
+                            ui.label(text);
+                        } else if ui
+                            .add(egui::Label::new(text.color(color)).sense(Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            let listed = self.selected.is_none() && self.listing == listing;
+                            self.selected = None;
+                            self.listing = if listed { Listing::Recent } else { listing };
+                        }
                     }
                     if self.graph.nodes.len() < self.vault.pages.len() {
                         ui.label(weak("·".into()));
@@ -863,6 +896,13 @@ impl AtlasApp {
                             self.graph.nodes.len(),
                             self.vault.pages.len()
                         )));
+                        if ui
+                            .small_button("Show all")
+                            .on_hover_text("Restore all folder filters")
+                            .clicked()
+                        {
+                            self.set_kinds(KindSet::ALL);
+                        }
                     }
                     if let Some(notice) = &self.notice {
                         ui.label(weak("·".into()));
@@ -879,6 +919,7 @@ impl AtlasApp {
                         }
                         let path =
                             egui::Label::new(weak(display_path(&self.vault.root)).monospace())
+                                .truncate()
                                 .sense(Sense::click());
                         let path = ui
                             .add(path)
@@ -909,8 +950,15 @@ impl AtlasApp {
             .show(ui, |ui| {
                 if self.selected.is_none() {
                     recent::key_hints(ui);
+                } else {
+                    self.page_navigation(ui, now);
                 }
+                let scroll_id = match self.selected {
+                    Some(id) => egui::IdSalt::new(&self.vault.page(id).rel_path),
+                    None => egui::IdSalt::new(self.listing),
+                };
                 egui::ScrollArea::vertical()
+                    .id_salt(scroll_id)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Frame::new()
@@ -921,6 +969,7 @@ impl AtlasApp {
                                     (Some(page), _) => self.page_details(ui, page, now),
                                     (None, Listing::Recent) => self.recent_list(ui),
                                     (None, Listing::Unresolved) => self.unresolved_list(ui),
+                                    (None, Listing::Unlinked) => self.unlinked_list(ui),
                                 };
                             });
                     });
@@ -931,6 +980,42 @@ impl AtlasApp {
             self.select(page, true, now);
         }
         panel
+    }
+
+    fn page_navigation(&mut self, ui: &mut egui::Ui, now: f64) {
+        let exists = |path: &str| self.vault.page_by_path(path).is_some();
+        let back = self.history.can_go_back(exists);
+        let forward = self.history.can_go_forward(exists);
+        egui::Panel::top("page-navigation")
+            .exact_size(42.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if ui
+                        .add_enabled(back, egui::Button::new("← Back"))
+                        .on_hover_text("Alt Left")
+                        .clicked()
+                    {
+                        self.step_history(true, now);
+                    }
+                    if ui
+                        .add_enabled(forward, egui::Button::new("Forward →"))
+                        .on_hover_text("Alt Right")
+                        .clicked()
+                    {
+                        self.step_history(false, now);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close note").clicked() {
+                            self.selected = None;
+                        }
+                    });
+                });
+            });
     }
 
     /// Returns a page to navigate to when a link in the panel was clicked.
@@ -1112,10 +1197,11 @@ impl AtlasApp {
             return;
         }
         let width = 560.0;
+        let top = self.canvas.top().max(anchor.bottom() + 8.0);
         let mut chosen = None;
         egui::Area::new(Id::unique("search-results"))
             .order(egui::Order::Foreground)
-            .fixed_pos(anchor.left_bottom() + vec2(0.0, 8.0))
+            .fixed_pos(Pos2::new(anchor.left(), top))
             .fade_in(false)
             .show(ctx, |ui| {
                 egui::Frame::new()
@@ -1169,6 +1255,8 @@ impl AtlasApp {
                         let in_view = SEARCH_ROWS_IN_VIEW
                             * (results::row_height(ui.ctx()) + spacing)
                             - spacing;
+                        let available = self.canvas.bottom() - ui.next_widget_position().y - 10.0;
+                        let in_view = in_view.min(available.max(results::row_height(ui.ctx())));
                         egui::ScrollArea::vertical()
                             .max_height(in_view)
                             // The area keeps its last size; this lets the list grow past it.
@@ -1855,9 +1943,9 @@ fn kind_chip(ui: &mut egui::Ui, kind: Kind, text: &str, count: usize, on: bool) 
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if on {
-            "Hide this kind"
+            "Click to hide. Shift-click to show only this group."
         } else {
-            "Show this kind"
+            "Click to show. Shift-click to show only this group."
         })
 }
 

@@ -1,5 +1,4 @@
-//! The detail panel with nothing selected: the recent list or the broken links, and one line of
-//! key hints.
+//! Lists of recent pages, broken links and unlinked pages, with a line of key hints.
 
 use eframe::egui::{self, Align, Layout, Margin, RichText, Stroke};
 
@@ -10,12 +9,14 @@ use crate::vault::{Kind, PageId};
 const KEY_HINTS: &str = "/  search    ·    Alt ← →  back, forward    ·    F  fit";
 
 /// What the detail panel lists while no page is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Listing {
     /// Pages by their `updated` date.
     Recent,
     /// Each link that points at no page, opened from the unresolved count in the status bar.
     Unresolved,
+    /// Pages with no incoming or outgoing link apart from index links.
+    Unlinked,
 }
 
 impl AtlasApp {
@@ -34,23 +35,40 @@ impl AtlasApp {
         clicked
     }
 
-    /// Each broken link as the page it is on and the target it names, with a button that closes
-    /// the list. Returns the page whose row was clicked.
-    pub(super) fn unresolved_list(&mut self, ui: &mut egui::Ui) -> Option<PageId> {
-        let broken: Vec<_> = self.vault.unresolved().collect();
+    fn list_header(&mut self, ui: &mut egui::Ui, title: &str, count: usize) {
         ui.horizontal(|ui| {
-            section_heading(ui, &format!("Unresolved links  {}", broken.len()));
+            section_heading(ui, &format!("{title}  {count}"));
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 if ui.small_button("Close").on_hover_text("Esc").clicked() {
                     self.listing = Listing::Recent;
                 }
             });
         });
-        if broken.is_empty() {
+        if count == 0 {
             ui.label(RichText::new("none").color(TEXT_WEAK));
         }
+    }
+
+    pub(super) fn unlinked_list(&mut self, ui: &mut egui::Ui) -> Option<PageId> {
+        self.list_header(ui, "Unlinked pages", self.unlinked.len());
         let mut clicked = None;
-        for (from, target) in broken {
+        for &id in &self.unlinked {
+            let page = self.vault.page(id);
+            let sections = vec![
+                (page.rel_path.clone(), 13.5, TEXT),
+                (format!("   {}", page.summary), 12.5, TEXT_WEAK),
+            ];
+            if link_row(ui, page.kind, &page.rel_path, sections).clicked() {
+                clicked = Some(id);
+            }
+        }
+        clicked
+    }
+
+    pub(super) fn unresolved_list(&mut self, ui: &mut egui::Ui) -> Option<PageId> {
+        self.list_header(ui, "Unresolved links", self.stats.unresolved);
+        let mut clicked = None;
+        for (from, target) in self.vault.unresolved() {
             let arrow = format!(" → {target}");
             let label = format!("{}{arrow}", from.rel_path);
             let sections = vec![

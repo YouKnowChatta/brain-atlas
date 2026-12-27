@@ -124,6 +124,41 @@ fn every_query_word_is_marked_in_the_line() {
 }
 
 #[test]
+fn preview_limit_follows_rank_without_losing_scores_or_lower_hits() {
+    let vault = fixture();
+    let index = SearchIndex::new(&vault);
+    let hits = index.search_with_line_limit("gamma", KindSet::ALL, 2);
+    let ranked: Vec<_> = hits
+        .iter()
+        .map(|hit| (vault.page(hit.page).rel_path.as_str(), hit.score))
+        .collect();
+    assert_eq!(
+        ranked,
+        [
+            ("system/gamma", 126),
+            ("projects/alpha", 23),
+            ("archive/old", 21)
+        ]
+    );
+    assert_eq!(hits[0].line, None);
+    assert_eq!(
+        hits[1].line,
+        Some(line(
+            "Runs on system/gamma, which is also the gamma box.",
+            &[15..20, 40..45]
+        ))
+    );
+    assert_eq!(hits[2].line, None);
+    assert_eq!(
+        index.search("gamma", KindSet::ALL)[2].line,
+        Some(line(
+            "Replaced by Gamma. A misspelled epslon lives here.",
+            &[12..17]
+        ))
+    );
+}
+
+#[test]
 fn matching_lines_lists_every_body_line_with_a_query_word() {
     let vault = fixture();
     let alpha = vault.page_by_path("projects/alpha").unwrap();
