@@ -566,6 +566,333 @@ const CHIPS: [&str; 7] = [
 ];
 
 #[test]
+fn clear_search_keeps_the_current_note_and_folder_filters() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("system/gamma"));
+    harness
+        .get_by_role_and_label(Role::CheckBox, "archive")
+        .click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run();
+    assert!(search_box_focused(&harness));
+    let filters = harness
+        .get_by_role_and_label(Role::CheckBox, "archive")
+        .rect();
+    type_text(&mut harness, "gamma");
+    assert_eq!(
+        harness
+            .get_by_role_and_label(Role::CheckBox, "archive")
+            .rect(),
+        filters
+    );
+    assert_eq!(result_titles(&harness), ["Gamma network", "Alpha project"]);
+    harness.get_by_label("Clear").click();
+    harness.run();
+    assert_eq!(search_box_value(&harness), "");
+    assert!(result_titles(&harness).is_empty());
+    assert_eq!(open_page(&harness).as_deref(), Some("system/gamma"));
+    assert!(!graph_paths(harness.state()).contains(&"archive/old".into()));
+}
+
+#[test]
+fn each_note_keeps_its_own_reading_position() {
+    let dir = vault_copy("reading-position");
+    for (name, title) in [("one", "First long note"), ("two", "Second long note")] {
+        fs::write(
+            dir.join(format!("{name}.md")),
+            format!("# {title}\n\n{}", "A paragraph.\n\n".repeat(120)),
+        )
+        .unwrap();
+    }
+    let mut harness = atlas(&dir, Some("one"));
+    let start = label_rect(&harness, "First long note").unwrap();
+    frame(&mut harness, vec![Event::PointerMoved(start.center())]);
+    frame(
+        &mut harness,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -64.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    harness.run();
+    let scrolled = label_rect(&harness, "First long note").unwrap();
+    assert!(scrolled.top() < start.top() - 20.0);
+    open_hit(&mut harness, "second long");
+    let next = label_rect(&harness, "Second long note").unwrap();
+    assert!((next.top() - start.top()).abs() < 1.0);
+    alt(&mut harness, Key::ArrowLeft);
+    let restored = label_rect(&harness, "First long note").unwrap();
+    assert!((restored.top() - scrolled.top()).abs() < 1.0);
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn history_buttons_walk_pages_and_close_returns_to_the_list() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    let row = harness.get_by_role_and_label(Role::Link, "delta").rect();
+    click_at(&mut harness, row.center());
+    harness.get_by_label("← Back").click();
+    harness.run();
+    assert_eq!(open_page(&harness).as_deref(), Some("projects/alpha"));
+    harness.get_by_label("Forward →").click();
+    harness.run();
+    assert_eq!(open_page(&harness).as_deref(), Some("decisions/delta"));
+    harness.get_by_label("Close note").click();
+    harness.run();
+    assert_eq!(open_page(&harness), None);
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+}
+
+#[test]
+fn shift_click_isolates_a_folder_and_show_all_keeps_the_query() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    search_for(&mut harness, "gamma");
+    let chip = harness
+        .get_by_role_and_label(Role::CheckBox, "system")
+        .rect()
+        .center();
+    frame(
+        &mut harness,
+        vec![Event::ModifiersChanged(Modifiers::SHIFT)],
+    );
+    click_at(&mut harness, chip);
+    frame(&mut harness, vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(
+        graph_paths(harness.state()),
+        ["system/epsilon", "system/gamma"]
+    );
+    assert_eq!(result_titles(&harness), ["Gamma network"]);
+    harness.get_by_label("Show all").click();
+    harness.run();
+    assert_eq!(search_box_value(&harness), "gamma");
+    assert_eq!(
+        result_titles(&harness),
+        ["Gamma network", "Alpha project", "Old network notes"]
+    );
+    assert_eq!(graph_paths(harness.state()).len(), 8);
+    assert!(harness.query_by_label("Show all").is_none());
+}
+
+#[test]
+fn minimum_window_keeps_all_folder_chips_away_from_the_index_switch() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.set_size(vec2(960.0, 600.0));
+    harness.run();
+    let switch = harness.get_by_role(Role::Switch).rect();
+    assert!(switch.right() <= 960.0, "{switch:?}");
+    let chips: Vec<_> = harness
+        .query_all_by_role(Role::CheckBox)
+        .map(|chip| chip.rect())
+        .collect();
+    assert_eq!(chips.len(), CHIPS.len());
+    for rect in chips {
+        assert!(
+            rect.right() <= 960.0 && !rect.intersects(switch),
+            "{rect:?}, {switch:?}"
+        );
+        assert!(rect.bottom() <= harness.state().canvas.top());
+    }
+    search_for(&mut harness, "e");
+    let popup = harness
+        .ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique("search-results")))
+        .unwrap();
+    let canvas = harness.state().canvas;
+    assert!(
+        popup.top() >= canvas.top() && popup.bottom() <= canvas.bottom(),
+        "{popup:?}, {canvas:?}"
+    );
+    harness.get_by_role(Role::Switch).click();
+    harness.run();
+    assert!(harness.state().show_index_links);
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Missing")
+        .click();
+    harness.run();
+    assert!(!graph_paths(harness.state()).contains(&"nowhere".into()));
+}
+
+#[test]
+fn minimum_window_keeps_the_tour_button_on_screen() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.set_size(vec2(960.0, 600.0));
+    harness.run();
+    press(&mut harness, Key::Questionmark);
+    let tour = harness.get_by_label("Take the tour").rect();
+    assert!(tour.bottom() <= 600.0, "{tour:?}");
+}
+
+#[test]
+fn unlinked_rows_distinguish_pages_with_the_same_name_and_reveal_hidden_folders() {
+    let dir = vault_copy("same-name");
+    fs::write(dir.join("prefs/epsilon.md"), "# Epsilon\n").unwrap();
+    let mut harness = atlas(&dir, None);
+    harness
+        .get_by_role_and_label(Role::CheckBox, "system")
+        .click();
+    harness.run();
+    click_count(&mut harness, "3 unlinked");
+    let rows: Vec<_> = harness
+        .query_all_by_role(Role::Link)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    assert_eq!(rows, ["index", "prefs/epsilon", "system/epsilon"]);
+    harness
+        .get_by_role_and_label(Role::Link, "system/epsilon")
+        .click();
+    harness.run();
+    assert_eq!(open_page(&harness).as_deref(), Some("system/epsilon"));
+    assert!(graph_paths(harness.state()).contains(&"system/epsilon".into()));
+    press(&mut harness, Key::Escape);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Link, "prefs/epsilon")
+            .is_some()
+    );
+    press(&mut harness, Key::Escape);
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn unlinked_list_toggles_and_yields_to_the_broken_links_list() {
+    let mut harness = atlas(Path::new(FIXTURE), Some("projects/alpha"));
+    click_count(&mut harness, "2 unlinked");
+    assert_eq!(open_page(&harness), None);
+    click_count(&mut harness, "1 unresolved");
+    assert!(shows(&harness, "UNRESOLVED LINKS  1"));
+    click_count(&mut harness, "2 unlinked");
+    assert!(!shows(&harness, "UNRESOLVED LINKS  1"));
+    harness.get_by_label("Close").click();
+    harness.run();
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+    click_count(&mut harness, "2 unlinked");
+    click_count(&mut harness, "2 unlinked");
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+}
+
+#[test]
+fn a_long_vault_path_keeps_the_status_controls_clickable() {
+    let mut harness = atlas(Path::new(FIXTURE), None);
+    harness.state_mut().vault.root = PathBuf::from("long-folder-name/".repeat(10));
+    harness.set_size(vec2(960.0, 600.0));
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::CheckBox, "archive")
+        .click();
+    harness.run();
+    click_count(&mut harness, "2 unlinked");
+    assert!(shows(&harness, "UNLINKED PAGES  2"));
+    harness.get_by_label("Show all").click();
+    harness.run();
+    assert_eq!(graph_paths(harness.state()).len(), 8);
+    assert!(!harness.state().change_vault);
+}
+
+#[test]
+fn unlinked_rows_paint_the_path_then_the_summary_in_the_narrowest_panel() {
+    let dir = vault_copy("unlinked-twins");
+    let twin = format!("# Twin\n\n{}\n", "The same long summary. ".repeat(8));
+    for folder in ["archive", "system"] {
+        fs::write(dir.join(folder).join("twin.md"), &twin).expect("write twin");
+    }
+    let mut harness = atlas(&dir, None);
+    harness.set_size(vec2(960.0, 600.0));
+    harness.run();
+    // Less than the panel allows, so it takes its smallest width.
+    harness.get_by_role(Role::Splitter).set_value_accesskit(0.0);
+    harness.run();
+    let panel = 960.0 - harness.state().canvas.right();
+    assert!((315.0..=325.0).contains(&panel), "panel is {panel} px wide");
+
+    click_count(&mut harness, "4 unlinked");
+    let heading = label_rect(&harness, "UNLINKED PAGES  4").expect("heading");
+    let close = harness.get_by_label("Close").rect();
+    assert!(heading.right() < close.left(), "{heading:?} {close:?}");
+    assert!(close.right() <= 960.0, "{close:?}");
+    for path in ["archive/twin", "system/twin"] {
+        let row = harness.get_by_role_and_label(Role::Link, path).rect();
+        let texts = texts_in(&harness, row);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].elided);
+        let text = shown(&texts[0]);
+        assert!(text.starts_with(&format!("{path}   The same")), "{text}");
+    }
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn the_unlinked_list_opens_at_its_top_when_the_recent_list_is_scrolled() {
+    let dir = vault_copy("unlinked-scroll");
+    for i in 0..60 {
+        let note = dir.join(format!("note-{i}.md"));
+        fs::write(note, "---\nupdated: 2026-01-01\n---\n").expect("write note");
+    }
+    let mut harness = atlas(&dir, None);
+    let recent = label_rect(&harness, "RECENTLY UPDATED").expect("heading");
+    frame(&mut harness, vec![Event::PointerMoved(recent.center())]);
+    frame(
+        &mut harness,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -400.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    harness.run();
+    let scrolled = label_rect(&harness, "RECENTLY UPDATED").expect("heading");
+    assert!(scrolled.top() < recent.top() - 100.0, "{scrolled:?}");
+
+    // 60 notes, the index and epsilon. The Close button makes this heading's row a little taller.
+    click_count(&mut harness, "62 unlinked");
+    let unlinked = label_rect(&harness, "UNLINKED PAGES  62").expect("heading");
+    assert!((unlinked.top() - recent.top()).abs() < 10.0, "{unlinked:?}");
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
+fn unlinked_count_tracks_new_links_when_the_vault_is_reloaded() {
+    let dir = vault_copy("unlinked-count");
+    let mut harness = atlas(&dir, None);
+    assert!(shows(&harness, "2 unlinked"));
+    fs::write(dir.join("extra.md"), "[[system/epsilon]]").expect("link the isolated note");
+    let updated = Vault::load(&dir, &Slots::new()).unwrap();
+    harness.state_mut().apply_vault(updated);
+    harness.run();
+    assert!(shows(&harness, "1 unlinked"));
+    click_count(&mut harness, "1 unlinked");
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Link, "system/epsilon")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Link, "index")
+            .is_some()
+    );
+    press(&mut harness, Key::Escape);
+    fs::write(dir.join("extra.md"), "[[system/epsilon]] [[index]]").unwrap();
+    harness
+        .state_mut()
+        .apply_vault(Vault::load(&dir, &Slots::new()).unwrap());
+    harness.run();
+    click_count(&mut harness, "0 unlinked");
+    assert!(shows(&harness, "RECENTLY UPDATED"));
+    drop(harness);
+    remove_copy(&dir);
+}
+
+#[test]
 fn kind_chip_hides_and_restores_a_kind_in_graph_and_search() {
     let mut harness = atlas(Path::new(FIXTURE), None);
     assert_eq!(
@@ -791,6 +1118,28 @@ fn search_for(harness: &mut Harness<'_, AtlasApp>, query: &str) {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
     harness.run();
     type_text(harness, query);
+}
+
+#[test]
+fn all_matching_pages_stay_highlighted_but_only_the_popup_rows_get_previews() {
+    let dir = vault_copy("many-matches");
+    for i in 0..43 {
+        fs::write(dir.join(format!("sensor-{i}.md")), "UniqueSensorReading").unwrap();
+    }
+    let mut harness = atlas(&dir, None);
+    search_for(&mut harness, "UniqueSensorReading");
+    assert!(shows(&harness, "43 pages, top 40 shown"));
+    let search = &harness.state().search;
+    assert_eq!(
+        search.matched.iter().filter(|&&matched| matched).count(),
+        43
+    );
+    assert_eq!(
+        search.hits.iter().filter(|hit| hit.line.is_some()).count(),
+        40
+    );
+    drop(harness);
+    remove_copy(&dir);
 }
 
 #[test]
@@ -2204,7 +2553,7 @@ fn hold_alpha(harness: &mut Harness<'_, AtlasApp>) {
 #[test]
 fn every_idle_state_stops_repainting() {
     type Setup = fn(&mut Harness<'_, AtlasApp>);
-    let states: [(&str, bool, Setup); 16] = [
+    let states: [(&str, bool, Setup); 17] = [
         ("after dropping a dragged node", false, |h| {
             let grab = node_on_screen(h.state(), "projects/alpha");
             drag(h, grab, grab + vec2(80.0, 40.0), 8);
@@ -2273,6 +2622,9 @@ fn every_idle_state_stops_repainting() {
         }),
         ("with the broken links listed", false, |h| {
             click_count(h, "1 unresolved")
+        }),
+        ("with the unlinked pages listed", false, |h| {
+            click_count(h, "2 unlinked")
         }),
         ("with the pointer resting over a result row", true, |h| {
             open_search(h, "gamma");

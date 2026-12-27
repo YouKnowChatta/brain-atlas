@@ -25,6 +25,14 @@ impl History {
         self.saw(page);
     }
 
+    pub fn can_go_back(&self, exists: impl Fn(&str) -> bool) -> bool {
+        self.back.iter().rev().any(|path| exists(path))
+    }
+
+    pub fn can_go_forward(&self, exists: impl Fn(&str) -> bool) -> bool {
+        self.forward.iter().rev().any(|path| exists(path))
+    }
+
     /// Step back to the previous page that still `exists`, dropping the ones that do not.
     pub fn back(&mut self, exists: impl Fn(&str) -> bool) -> Option<String> {
         let target = pop_existing(&mut self.back, exists)?;

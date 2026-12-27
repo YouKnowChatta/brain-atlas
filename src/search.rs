@@ -74,6 +74,9 @@ impl Query {
 
     /// Where any query word occurs in `text`, ignoring case: sorted, overlaps joined.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        if self.is_empty() {
+            return Vec::new();
+        }
         let folded = fold(text);
         let mut found: Vec<Range<usize>> = self
             .words
@@ -102,6 +105,7 @@ impl Query {
 
     /// Headings and code-fence markers are not fact lines.
     fn lines_in<'a>(&'a self, body: &'a str) -> impl Iterator<Item = MatchedLine> + 'a {
+        let body = if self.is_empty() { "" } else { body };
         body.lines()
             .filter(|line| !is_heading(line) && !is_fence_marker(line))
             .filter_map(|line| {
@@ -191,6 +195,16 @@ impl SearchIndex {
     /// Whitespace tokens, all required, case-insensitive. An empty query lists the filtered
     /// kinds by title, or nothing when no filter is set.
     pub fn search(&self, query: &str, kinds: KindSet) -> Vec<Hit> {
+        self.search_with_line_limit(query, kinds, usize::MAX)
+    }
+
+    /// Rank every match for the graph, preparing previews only for the first `line_limit` rows.
+    pub fn search_with_line_limit(
+        &self,
+        query: &str,
+        kinds: KindSet,
+        line_limit: usize,
+    ) -> Vec<Hit> {
         let query = Query::new(query);
         let docs = self.docs.iter().filter(|doc| kinds.contains(doc.kind));
 
@@ -217,10 +231,15 @@ impl SearchIndex {
         });
         scored
             .into_iter()
-            .map(|(doc, score)| Hit {
+            .enumerate()
+            .map(|(rank, (doc, score))| Hit {
                 page: doc.page,
                 score,
-                line: query.lines_in(&doc.original_body).next(),
+                line: if rank < line_limit {
+                    query.lines_in(&doc.original_body).next()
+                } else {
+                    None
+                },
             })
             .collect()
     }
@@ -260,8 +279,11 @@ fn token_score(doc: &Doc, token: &str) -> Option<u32> {
 /// most two letters of it: "gama" → "gamma", "epslon" → "epsilon".
 fn is_typo_of(token: &str, word: &str) -> bool {
     const MAX_SKIPPED: usize = 2;
+    if token.chars().next() != word.chars().next() {
+        return false;
+    }
     let token_len = token.chars().count();
-    if token_len < 3 || token.chars().next() != word.chars().next() {
+    if token_len < 3 {
         return false;
     }
     let mut needed = token.chars().peekable();

@@ -41,7 +41,7 @@ The first time an atlas opens, a short tour points at the search box, the graph,
 
 Next to `vault.txt` there is also a `views` folder, with a small text file for each vault, named by a hash of the vault's path. It remembers which chips are off, whether Index links are on, and the colour of each folder, so a vault opens the way you left it. The example vault gets a file of its own. A run with `--screenshot` neither reads nor writes these files, so a screenshot shows the vault as it is.
 
-To switch to another folder later, click the folder path at the right end of the status bar. If the saved folder has moved, the setup screen comes back and says why.
+To switch to another folder later, click the folder path at the right end of the status bar. If the path is too long to fit, hover over it to see the full path. If the saved folder has moved, the setup screen comes back and says why.
 
 For scripts and shortcuts there is a `VAULT_DIR` argument and a `BRAIN_ATLAS_VAULT` environment variable. The argument wins over the variable, and both win over the saved file. Neither one changes the saved file.
 
@@ -118,20 +118,21 @@ The build includes both X11 and Wayland support. Install `noto-fonts` for arrows
 
 | Key | Does |
 |---|---|
-| `Ctrl K` or `/` | focus the search box. `/` and `F` work unless a text field has focus |
+| `Ctrl K`, `Ctrl F` or `/` | focus the search box. `/` and `F` work unless a text field has focus |
 | `Up`, `Down`, `Enter` | move through the results and open one |
 | `Ctrl Enter` | open the selected page's file in the app your system uses for it |
-| `Esc` | clear the search. Pressed again, clear the selection, then close the list of broken links |
+| `Esc` | clear the search, then close the page, then close the list |
 | `F` | fit the whole graph in view |
 | `Alt Left`, `Alt Right`, mouse back and forward buttons | go back and forward through the pages you opened |
 | drag the background | pan |
 | mouse wheel | zoom at the cursor |
 | drag a node | move it. It stays where you drop it |
 | click a node, or empty space | select it, or clear the selection |
-| click the unresolved count in the status bar | list the broken links in the side panel. Click a row to open its page, or the count again to close the list |
+| Shift-click a chip | show only that group. Show all restores every group |
+| click the unresolved or unlinked count | list broken links or unlinked pages. Click a row to open its page |
 | `?` | show this list of keys. `?` works unless a text field has focus |
 
-The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. Each vault remembers which chips are off and whether Index links are on. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does. Beside it, **Copy link** copies the shortest `[[wikilink]]` that leads to the page: `[[name]]`, or `[[folder/name]]` when the name alone would lead somewhere else.
+The chips in the top bar hide or show the pages of one folder, or the Meta, Other or Missing pages, in the graph and in the search results. Use **Show all** in the status bar to restore hidden groups without changing the search. Each vault remembers which chips are off and whether Index links are on. The `?` button at the right end of the status bar opens the same list of keys, and the **Open file** button next to a page's path does what `Ctrl Enter` does. Beside it, **Copy link** copies the shortest `[[wikilink]]` that leads to the page: `[[name]]`, or `[[folder/name]]` when the name alone would lead somewhere else.
 
 ## Command line
 
@@ -155,15 +156,15 @@ pages=50 links=152 index_links=49 unresolved=1 orphans=3
 unresolved: now -> doorbell
 ```
 
-`pages` leaves out Missing nodes. `links` leaves out the links from `index.md`, which `index_links` counts. `orphans` counts pages with no link in or out other than an index link. `--check` exits with 1 when the folder cannot be read, and with 2 and the usage text when no folder was given in any of the three ways.
+`pages` leaves out Missing nodes. `links` leaves out the links from `index.md`, which `index_links` counts. `orphans` counts pages with no link in or out other than an index link. Click **unlinked** in the status bar to see each path beside a summary of the page. The count covers the whole vault, even when some folders are hidden. `--check` exits with 1 when the folder cannot be read, and with 2 and the usage text when no folder was given in any of the three ways.
 
 ## Search and the page panel
 
-A search for `nightly` in the example vault. The graph dims everything that did not match, and each row shows the matching line.
+A search for `nightly` in the example vault. The graph highlights every match. The list shows previews for the first 40 results. **Clear** removes the search and leaves the open page and folder filters in place.
 
 ![Search results for nightly, each with its matching line](assets/search.png)
 
-A page opened from the graph. The panel shows the rendered page, then the pages it links to, then the pages that link to it.
+A page opened from the graph. **Back** and **Forward** return to pages where you left off during this session. **Close note** returns to the list. Below the page are the pages it links to and the pages that link to it.
 
 ![The nimbus page with its links out and backlinks](assets/page.png)
 
