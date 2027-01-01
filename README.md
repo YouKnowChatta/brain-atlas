@@ -164,6 +164,8 @@ A search for `nightly` in the example vault. The graph highlights every match. T
 
 ![Search results for nightly, each with its matching line](assets/search.png)
 
+Try `nightly snapshot`. The `atlas` result highlights both words on the line about `tank/photos`. Each preview shows the line that matches the most distinct search words. If several lines tie, you see the first one.
+
 A page opened from the graph. **Back** and **Forward** return to pages where you left off during this session. **Close note** returns to the list. Below the page are the pages it links to and the pages that link to it.
 
 ![The nimbus page with its links out and backlinks](assets/page.png)

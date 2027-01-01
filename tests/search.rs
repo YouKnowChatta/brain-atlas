@@ -124,6 +124,54 @@ fn every_query_word_is_marked_in_the_line() {
 }
 
 #[test]
+fn preview_prefers_the_line_with_the_most_distinct_query_words() {
+    let vault = fixture();
+    let index = SearchIndex::new(&vault);
+    let query = "alpha ALPHA gamma box";
+    let hits = index.search(query, KindSet::ALL);
+    let once = index.search("alpha gamma box", KindSet::ALL);
+    assert!(hits[0].score > once[0].score);
+    assert_eq!(hits[0].line, once[0].line);
+
+    let preview = line(
+        "Runs on system/gamma, which is also the gamma box.",
+        &[15..20, 40..45, 46..49],
+    );
+    assert_eq!(hits[0].line.as_ref(), Some(&preview));
+    assert_eq!(
+        Query::new(query).matching_lines(&vault.page(hits[0].page).body),
+        vec![
+            line("Answers: what alpha is and how it links.", &[14..19]),
+            preview,
+            line("Self reference alpha is dropped.", &[15..20]),
+        ]
+    );
+}
+
+#[test]
+fn preview_counts_overlapping_words_even_when_highlights_merge() {
+    let vault = fixture();
+    let hits = SearchIndex::new(&vault).search("alpha sys system", KindSet::ALL);
+    assert_eq!(
+        hits[0].line,
+        Some(line(
+            "Runs on system/gamma, which is also the gamma box.",
+            &[8..14]
+        ))
+    );
+}
+
+#[test]
+fn preview_keeps_the_first_line_when_a_later_one_repeats_a_word() {
+    let vault = fixture();
+    let hits = SearchIndex::new(&vault).search("alpha gamma", KindSet::ALL);
+    assert_eq!(
+        hits[0].line,
+        Some(line("Answers: what alpha is and how it links.", &[14..19]))
+    );
+}
+
+#[test]
 fn preview_limit_follows_rank_without_losing_scores_or_lower_hits() {
     let vault = fixture();
     let index = SearchIndex::new(&vault);

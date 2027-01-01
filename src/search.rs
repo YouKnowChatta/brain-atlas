@@ -8,8 +8,8 @@ use crate::vault::{Kind, KindSet, PageId, Vault, plain_line};
 pub struct Hit {
     pub page: PageId,
     pub score: u32,
-    /// The first body line that holds a query word. `None` when only the title, path, tags,
-    /// a heading or a typo matched.
+    /// The earliest body line matching the most distinct query words.
+    /// `None` when no body line matches or the hit is past the preview limit.
     pub line: Option<MatchedLine>,
 }
 
@@ -100,19 +100,50 @@ impl Query {
 
     /// Every body line that holds a query word, as plain text.
     pub fn matching_lines(&self, body: &str) -> Vec<MatchedLine> {
-        self.lines_in(body).collect()
+        self.lines_in(body)
+            .map(|text| self.mark_line(text))
+            .filter(|line| !line.matches.is_empty())
+            .collect()
+    }
+
+    fn with_distinct_words(mut self) -> Self {
+        self.words.sort_unstable();
+        self.words.dedup();
+        self
+    }
+
+    fn preview(&self, body: &str) -> Option<MatchedLine> {
+        let mut best = None;
+        let mut most = 0;
+        for text in self.lines_in(body) {
+            let folded = fold(&text);
+            let count = self
+                .words
+                .iter()
+                .filter(|word| folded.contains(word.as_str()))
+                .count();
+            if count > most {
+                best = Some(text);
+                most = count;
+                if most == self.words.len() {
+                    break;
+                }
+            }
+        }
+        best.map(|text| self.mark_line(text))
+    }
+
+    fn mark_line(&self, text: String) -> MatchedLine {
+        let matches = self.ranges(&text);
+        MatchedLine { text, matches }
     }
 
     /// Headings and code-fence markers are not fact lines.
-    fn lines_in<'a>(&'a self, body: &'a str) -> impl Iterator<Item = MatchedLine> + 'a {
+    fn lines_in<'a>(&self, body: &'a str) -> impl Iterator<Item = String> + 'a {
         let body = if self.is_empty() { "" } else { body };
         body.lines()
             .filter(|line| !is_heading(line) && !is_fence_marker(line))
-            .filter_map(|line| {
-                let text = plain_line(line);
-                let matches = self.ranges(&text);
-                (!matches.is_empty()).then_some(MatchedLine { text, matches })
-            })
+            .map(plain_line)
     }
 }
 
@@ -229,6 +260,7 @@ impl SearchIndex {
                 .then_with(|| a.0.title.cmp(&b.0.title))
                 .then(a.0.page.cmp(&b.0.page))
         });
+        let preview_query = query.with_distinct_words();
         scored
             .into_iter()
             .enumerate()
@@ -236,7 +268,7 @@ impl SearchIndex {
                 page: doc.page,
                 score,
                 line: if rank < line_limit {
-                    query.lines_in(&doc.original_body).next()
+                    preview_query.preview(&doc.original_body)
                 } else {
                     None
                 },
