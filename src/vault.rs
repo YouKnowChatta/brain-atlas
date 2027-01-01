@@ -262,10 +262,19 @@ impl Vault {
     /// Read the vault at `root`. Its folders keep the palette slots `prior` gives them, as
     /// `Kinds::assign` allows.
     pub fn load(root: &Path, prior: &Slots) -> io::Result<Vault> {
-        let mut files = Vec::new();
-        collect_markdown(root, root, &mut files)?;
-        files.sort();
+        Self::from_files(root, prior, markdown_files(root)?)
+    }
 
+    pub(crate) fn stamp_then_load(root: &Path, prior: &Slots) -> io::Result<(Vault, Stamp)> {
+        let files = markdown_files(root)?;
+        let stamp = files
+            .iter()
+            .map(|(rel_path, path)| file_stamp(rel_path.clone(), path))
+            .collect();
+        Ok((Self::from_files(root, prior, files)?, stamp))
+    }
+
+    fn from_files(root: &Path, prior: &Slots, files: Vec<(String, PathBuf)>) -> io::Result<Vault> {
         let kinds = Kinds::new(files.iter().map(|(rel_path, _)| rel_path.as_str()), prior);
         let mut pages = Vec::with_capacity(files.len());
         for (rel_path, path) in files {
@@ -403,17 +412,23 @@ impl Vault {
 pub type Stamp = Vec<(String, Option<SystemTime>, u64)>;
 
 pub fn stamp(root: &Path) -> io::Result<Stamp> {
+    Ok(markdown_files(root)?
+        .into_iter()
+        .map(|(rel_path, path)| file_stamp(rel_path, &path))
+        .collect())
+}
+
+fn file_stamp(rel_path: String, path: &Path) -> (String, Option<SystemTime>, u64) {
+    let meta = fs::metadata(path).ok();
+    let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
+    (rel_path, modified, meta.map_or(0, |meta| meta.len()))
+}
+
+fn markdown_files(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
     collect_markdown(root, root, &mut files)?;
     files.sort();
-    Ok(files
-        .into_iter()
-        .map(|(rel_path, path)| {
-            let meta = fs::metadata(&path).ok();
-            let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
-            (rel_path, modified, meta.map_or(0, |meta| meta.len()))
-        })
-        .collect())
+    Ok(files)
 }
 
 fn collect_markdown(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<()> {

@@ -39,6 +39,14 @@ fn build(
     views: Option<&Path>,
 ) -> Harness<'static, AtlasApp> {
     let opened = super::open(vault_dir, views).expect("vault loads");
+    build_opened(opened, options, tour_done)
+}
+
+fn build_opened(
+    opened: super::Opened,
+    options: StartOptions,
+    tour_done: Option<&Path>,
+) -> Harness<'static, AtlasApp> {
     let tour_done = tour_done.map(Path::to_path_buf);
     Harness::builder()
         .with_size(vec2(1600.0, 1000.0))
@@ -2182,6 +2190,22 @@ fn wait_for_reload(harness: &mut Harness<'_, AtlasApp>, reloaded: impl Fn(&Atlas
 
 fn positions(app: &AtlasApp, paths: &[String]) -> Vec<[f32; 2]> {
     paths.iter().map(|path| world_position(app, path)).collect()
+}
+
+#[test]
+fn a_page_added_before_the_watcher_starts_appears_in_search() {
+    let dir = vault_copy("startup-reload");
+    let opened = super::open(&dir, None).expect("vault loads");
+    fs::write(dir.join("projects/arrival.md"), "# Arrival\n").expect("write arrival");
+
+    let mut harness = build_opened(opened, StartOptions::default(), None);
+    wait_for_reload(&mut harness, |app| {
+        app.vault.page_by_path("projects/arrival").is_some()
+    });
+    open_search(&mut harness, "arrival");
+    assert_eq!(highlighted_result(&harness).as_deref(), Some("Arrival"));
+    drop(harness);
+    remove_copy(&dir);
 }
 
 #[test]

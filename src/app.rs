@@ -135,6 +135,7 @@ pub fn run(
 /// A vault read for the atlas, with the view it was last left in.
 pub struct Opened {
     vault: Vault,
+    stamp: vault::Stamp,
     /// Where the view is kept; `None` keeps none.
     view_file: Option<PathBuf>,
     view: ViewState,
@@ -145,9 +146,10 @@ pub struct Opened {
 pub fn open(root: &Path, views: Option<&Path>) -> io::Result<Opened> {
     let view_file = views.map(|views| view::file(views, root));
     let view = view_file.as_deref().map(view::read).unwrap_or_default();
-    let vault = Vault::load(root, &view.colors)?;
+    let (vault, stamp) = Vault::stamp_then_load(root, &view.colors)?;
     Ok(Opened {
         vault,
+        stamp,
         view_file,
         view,
     })
@@ -464,6 +466,7 @@ impl AtlasApp {
     ) -> AtlasApp {
         let Opened {
             vault,
+            stamp,
             view_file,
             view,
         } = opened;
@@ -477,7 +480,7 @@ impl AtlasApp {
             .map(|path| Screenshot::new(path, outcome));
         let reloads = screenshot
             .is_none()
-            .then(|| spawn_watcher(vault.root.clone(), vault.kinds.slots(), ctx.clone()));
+            .then(|| spawn_watcher(vault.root.clone(), vault.kinds.slots(), stamp, ctx.clone()));
         let (stats, unlinked) = vault.stats_and_unlinked();
         let mut app = AtlasApp {
             index: SearchIndex::new(&vault),
@@ -2189,12 +2192,17 @@ fn apply_theme(ctx: &egui::Context) {
 /// Poll the vault every couple of seconds; on any change re-parse it whole and hand the UI an
 /// owned snapshot. Nothing mutable is shared with the UI thread. Each read keeps the slots of
 /// the one before, starting from `slots`, so no folder changes colour while the app runs.
-fn spawn_watcher(root: PathBuf, mut slots: Slots, ctx: egui::Context) -> Receiver<Vault> {
+fn spawn_watcher(
+    root: PathBuf,
+    mut slots: Slots,
+    initial: vault::Stamp,
+    ctx: egui::Context,
+) -> Receiver<Vault> {
     let (tx, rx) = mpsc::channel();
     let spawned = thread::Builder::new()
         .name("vault-watch".into())
         .spawn(move || {
-            let mut last = vault::stamp(&root).ok();
+            let mut last = Some(initial);
             loop {
                 thread::sleep(RELOAD_POLL);
                 let now = vault::stamp(&root).ok();
